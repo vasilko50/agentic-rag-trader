@@ -1,0 +1,97 @@
+# Trading mode
+mode: paper  # paper | live
+
+# IB Connection
+ib:
+  host: 127.0.0.1
+  port: 4002  # 4002 for paper (TWS default), 7497 for IB Gateway paper, 7496 for live
+  client_id: 1  # Changed from 1 to avoid "client id already in use" error
+
+# Risk Limits
+risk:
+  max_daily_loss_pct: 2.0
+  max_weekly_loss_pct: 5.0
+  max_position_size_pct: 5.0  # Maximum position size as % of account equity per symbol (reduced for margin requirements)
+  max_open_positions: 5
+  max_leverage: 3.0
+  min_account_equity: 10000
+  max_correlated_positions: 3
+  max_risk_per_trade_pct: 1.0
+  min_risk_reward_ratio: 2.0
+  
+  trading_hours:
+    start: "00:00"
+    end: "23:59"
+    timezone: "America/New_York"
+  
+  blackout_days: ["2024-12-25", "2025-01-01"]
+  news_event_days: []
+  
+  position_sizing:
+    method: "ATR"  # "ATR" | "FIXED_PCT" | "KELLY"
+    atr_multiplier: 2.0
+    fixed_risk_pct: 1.0
+
+# Strategy
+strategy:
+  active: mean_reversion
+  symbols: ["TSLA", "NVDA"]  # Added volatile symbols for more RSI signals
+  timeframe: "5min"
+  # Mean reversion strategy parameters (optional - defaults used if not specified)
+  rsi_oversold: 49.0  # Relaxed from 30.0 for more signals
+  rsi_overbought: 50.0  # Relaxed from 70.0 for more signals
+  risk_pct: 0.05  # Risk percentage per trade (0.05% = $500 risk on $1M account, reduced for margin requirements)
+
+# Agentic RAG (for later phases)
+agent:
+  llm_provider: openai  # openai | anthropic
+  model: route-llm  # For RouteLLM, use: route-llm
+  temperature: 0.1
+  max_tokens: 1000
+  timeout_seconds: 10
+  api_base_url: https://routellm.abacus.ai/v1  # Uncomment for RouteLLM or other OpenAI-compatible APIs
+  
+  rag:
+    embedding_model: text-embedding-3-small
+    vector_db: chromadb
+    top_k: 5
+
+# Logging
+logging:
+  level: INFO
+  directory: ./logs
+
+# Database
+database:
+  type: sqlite
+  path: ./data/trading.db
+
+# Monitoring
+monitoring:
+  dashboard_port: 8501
+  enable_email_reports: false
+  email_alerts:
+    enabled: false
+    smtp_server: smtp.gmail.com
+    smtp_port: 587
+    recipients: []
+  alert_thresholds:
+    daily_loss_pct: 1.5  # Alert when 75% of daily limit reached
+    circuit_breaker: true  # Alert when circuit breaker triggers
+    llm_failure_rate: 0.2  # Alert if >20% LLM calls fail
+
+# Performance
+performance:
+  market_data_cache_seconds: 5  # Cache market data for N seconds
+  agent_cache_seconds: 300  # Cache agent decisions for similar signals
+  max_concurrent_orders: 3  # Max orders in flight at once
+  order_timeout_seconds: 30  # Cancel order if not filled in N seconds
+
+# Backtesting
+backtesting:
+  commission_per_trade: 1.0  # USD
+  slippage_bps: 5  # Basis points (0.05%)
+  start_date: "2023-01-01"
+  end_date: "2024-12-31"
+  initial_capital: 100000
+
