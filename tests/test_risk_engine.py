@@ -232,6 +232,8 @@ class TestRiskChecker:
     
     def test_validate_signal_complete_pass(self, risk_checker):
         """Test complete signal validation - pass."""
+        import unittest.mock as mock
+        
         signal = {
             "symbol": "SPY",
             "direction": "LONG",
@@ -250,8 +252,12 @@ class TestRiskChecker:
             "positions": {}
         }
         
-        result = risk_checker.validate_signal(signal, account_state)
-        assert result.is_valid is True
+        # Mock trading hours and blackout days checks to always pass
+        # (since these depend on current time which varies)
+        with mock.patch.object(risk_checker, 'check_trading_hours', return_value=RiskCheckResult(is_valid=True)):
+            with mock.patch.object(risk_checker, 'check_blackout_days', return_value=RiskCheckResult(is_valid=True)):
+                result = risk_checker.validate_signal(signal, account_state)
+                assert result.is_valid is True
     
     def test_validate_signal_complete_fail(self, risk_checker):
         """Test complete signal validation - fail."""
@@ -280,9 +286,17 @@ class TestRiskChecker:
 class TestCircuitBreaker:
     """Test CircuitBreaker."""
     
-    def test_consecutive_losses_trigger(self):
+    @pytest.fixture
+    def circuit_breaker_factory(self, tmp_path):
+        """Factory to create CircuitBreaker instances with temp state file."""
+        def _create(**kwargs):
+            state_file = tmp_path / "circuit_breaker_state.json"
+            return CircuitBreaker(state_file=state_file, **kwargs)
+        return _create
+    
+    def test_consecutive_losses_trigger(self, circuit_breaker_factory):
         """Test circuit breaker triggers on consecutive losses."""
-        cb = CircuitBreaker(max_consecutive_losses=3)
+        cb = circuit_breaker_factory(max_consecutive_losses=3)
         
         # Record 3 losses
         cb.record_trade(-100)
@@ -293,9 +307,9 @@ class TestCircuitBreaker:
         assert cb.state.is_halted is True
         assert "consecutive losses" in cb.state.halt_reason
     
-    def test_losses_in_10_trigger(self):
+    def test_losses_in_10_trigger(self, circuit_breaker_factory):
         """Test circuit breaker triggers on 5 losses in last 10."""
-        cb = CircuitBreaker(max_losses_in_10=5)
+        cb = circuit_breaker_factory(max_losses_in_10=5)
         
         # Record 5 losses and 5 wins
         for _ in range(5):
@@ -308,20 +322,23 @@ class TestCircuitBreaker:
         
         assert cb.should_halt() is True
     
-    def test_manual_override(self):
+    def test_manual_override(self, circuit_breaker_factory):
         """Test manual override."""
-        cb = CircuitBreaker()
+        cb = circuit_breaker_factory()
         
         cb.set_manual_override(True, "Manual shutdown")
         assert cb.should_halt() is True
         assert cb.state.manual_override is True
         
         cb.set_manual_override(False)
+        # After manual override is cleared, state should be reset
+        assert cb.state.manual_override is False
+        assert cb.state.is_halted is False
         assert cb.should_halt() is False
     
-    def test_reset(self):
+    def test_reset(self, circuit_breaker_factory):
         """Test circuit breaker reset."""
-        cb = CircuitBreaker()
+        cb = circuit_breaker_factory()
         
         cb.record_trade(-100)
         cb.record_trade(-200)

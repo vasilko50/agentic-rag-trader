@@ -108,6 +108,12 @@ class IBClient:
             self.reconnect_attempts = 0
             self.last_heartbeat = datetime.utcnow()
             
+            # Enable delayed market data (type 3) if real-time not available
+            # This is needed for accounts without real-time API data subscription
+            # Type 1 = Live, Type 2 = Frozen, Type 3 = Delayed, Type 4 = Delayed Frozen
+            self.ib.reqMarketDataType(3)
+            logger.info("Enabled delayed market data (type 3)")
+            
             logger.info(f"Connected to IB {'Paper Trading' if self.paper_trading else 'Live Trading'}")
             
             # Start heartbeat monitoring

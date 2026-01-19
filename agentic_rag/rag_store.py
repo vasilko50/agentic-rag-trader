@@ -54,7 +54,8 @@ class RAGStore:
         self.collection_name = collection_name
         self.embedding_model = embedding_model
         self.persist_directory = persist_directory
-        self.api_key = api_key or os.getenv("OPENAI_API_KEY")
+        # For embeddings, use dedicated OPENAI_EMBEDDING_API_KEY if available, otherwise fall back to OPENAI_API_KEY
+        self.api_key = api_key or os.getenv("OPENAI_EMBEDDING_API_KEY") or os.getenv("OPENAI_API_KEY")
         # Get API base URL from parameter or env var (for OpenAI-compatible APIs like RouteLLM)
         self.api_base_url = api_base_url or os.getenv("OPENAI_API_BASE_URL")
         
@@ -73,16 +74,14 @@ class RAGStore:
             self.collection = None
             logger.warning("RAG store running in mock mode")
         
-        # Initialize OpenAI client
+        # Initialize OpenAI client for embeddings
+        # NOTE: Embeddings ALWAYS use the official OpenAI API (api.openai.com)
+        # because RouteLLM and other providers don't support the embedding endpoint
         if OPENAI_AVAILABLE and self.api_key:
             try:
-                # If base_url is provided, use it (for OpenAI-compatible APIs)
-                client_kwargs = {"api_key": self.api_key}
-                if self.api_base_url:
-                    client_kwargs["base_url"] = self.api_base_url
-                    logger.info(f"RAG store using custom API endpoint: {self.api_base_url}")
-                self.openai_client = OpenAI(**client_kwargs)
-                logger.info("RAG store OpenAI-compatible client initialized successfully")
+                # Always use official OpenAI API for embeddings (not custom base_url)
+                self.openai_client = OpenAI(api_key=self.api_key)
+                logger.info("RAG store using official OpenAI API for embeddings")
             except Exception as e:
                 logger.warning(f"Failed to initialize OpenAI client for RAG store: {e} - embeddings will be mocked")
                 self.openai_client = None

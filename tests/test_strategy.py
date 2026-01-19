@@ -203,9 +203,14 @@ class TestMeanReversionStrategy:
         )
         
         # Risk per share = $5, risk amount = $1000 (1% of $100k)
-        # Size = 1000 / 5 = 200 shares
+        # Size by risk = 1000 / 5 = 200 shares
+        # Max position value = $10k (10% of $100k default)
+        # Size by max = 10000 / 100 = 100 shares
+        # Size = min(200, 100) = 100 shares
+        # margin_safety_multiplier = 0.5 in base_strategy.py
+        # Final size = 100 * 0.5 = 50 shares
         assert size > 0
-        assert size == 200
+        assert size == 50
     
     def test_get_required_historical_bars(self, strategy):
         """Test required historical bars."""

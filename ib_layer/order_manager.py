@@ -168,8 +168,10 @@ class OrderManager:
             
             contract = Stock(symbol, "SMART", "USD")
             
-            # Create parent order (entry)
+            # Create parent order (entry) with explicit GTC to avoid preset conflicts
             parent = LimitOrder(action, quantity, entry_price)
+            parent.tif = "GTC"  # Good Till Cancelled - prevents DAY preset override
+            parent.transmit = True  # Transmit immediately
             
             # Determine exit action (opposite of entry)
             exit_action = "SELL" if action == "BUY" else "BUY"
@@ -181,63 +183,108 @@ class OrderManager:
             await asyncio.sleep(0.3)
             
             # Get parent orderId from the trade
-            parent_order_id = str(parent_trade.order.orderId)
-            logger.info(f"Parent order placed with orderId: {parent_order_id}")
+            parent_order_id = parent_trade.order.orderId  # Keep as int for IB API
+            parent_order_id_str = str(parent_order_id)
+            logger.info(f"Parent order placed with orderId: {parent_order_id_str}")
             
-            # Create stop loss order with parentId
+            # Create stop loss order with parentId (must be int)
             stop_order = StopOrder(exit_action, quantity, stop_loss)
+            stop_order.tif = "GTC"  # Good Till Cancelled
             stop_order.parentId = parent_order_id
             
-            # Create take profit order with parentId
+            # Create take profit order with parentId (must be int)
             take_profit_order = LimitOrder(exit_action, quantity, take_profit)
+            take_profit_order.tif = "GTC"  # Good Till Cancelled
             take_profit_order.parentId = parent_order_id
             
             # Place stop and take profit orders
             self.ib_client.ib.placeOrder(contract, stop_order)
             self.ib_client.ib.placeOrder(contract, take_profit_order)
             
-            logger.info(f"Placed bracket order: parent={parent_order_id}, stopLoss and takeProfit linked")
+            logger.info(f"Placed bracket order: parent={parent_order_id_str}, stopLoss and takeProfit linked")
             
             # Wait for all orders to be submitted and check status
             # Check order status multiple times with increasing delays
             # IB may take time to update order status after cancellation
             order_status = None
-            for attempt in range(3):
-                await asyncio.sleep(0.5 + attempt * 0.5)  # 0.5s, 1.0s, 1.5s
+            for attempt in range(5):  # More attempts
+                await asyncio.sleep(0.5 + attempt * 0.3)  # 0.5s, 0.8s, 1.1s, 1.4s, 1.7s
                 try:
                     # Refresh order status
                     self.ib_client.ib.reqAllOpenOrders()
-                    # Find the trade in openTrades
-                    final_parent_trade = next(
-                        (t for t in self.ib_client.ib.openTrades() if str(t.order.orderId) == parent_order_id),
-                        parent_trade  # Fallback to original trade
-                    )
-                    order_status = final_parent_trade.orderStatus.status
+                    await asyncio.sleep(0.2)  # Give time for status update
+                    
+                    # First check the original trade object (it gets updated)
+                    order_status = parent_trade.orderStatus.status
+                    
+                    # Also look in openTrades
+                    for t in self.ib_client.ib.openTrades():
+                        if t.order.orderId == parent_order_id:
+                            order_status = t.orderStatus.status
+                            break
+                    
+                    logger.debug(f"Order {parent_order_id_str} status check #{attempt + 1}: {order_status}")
                     
                     if order_status in ['Cancelled', 'Rejected', 'Inactive']:
+                        # Get error message from log entries if available
                         error_msg = f"Order was {order_status}"
-                        if final_parent_trade.orderStatus.whyHeld:
-                            error_msg += f": {final_parent_trade.orderStatus.whyHeld}"
-                        logger.warning(f"Bracket order {parent_order_id} was {order_status}")
+                        if parent_trade.log:
+                            last_log = parent_trade.log[-1]
+                            if last_log.message:
+                                error_msg = last_log.message
+                        logger.warning(f"Bracket order {parent_order_id_str} was {order_status}: {error_msg}")
                         return OrderResult(
                             success=False,
                             error=error_msg,
-                            order_id=parent_order_id,
+                            order_id=parent_order_id_str,
                             status=OrderStatus.REJECTED if order_status == 'Rejected' else OrderStatus.CANCELLED
                         )
-                    elif order_status in ['Filled', 'PartiallyFilled']:
-                        # Order is filled, break and continue
+                    elif order_status in ['Filled', 'PartiallyFilled', 'Submitted', 'PreSubmitted']:
+                        # Order is active or filled, good to go
                         break
-                    # If status is 'Submitted' or 'PreSubmitted', continue checking
                 except Exception as e:
                     logger.debug(f"Could not check order status (attempt {attempt + 1}): {e}")
-                    if attempt == 2:  # Last attempt
-                        # If we can't check status, assume it's submitted (not ideal, but better than failing)
-                        logger.warning(f"Could not verify order status for {parent_order_id}, assuming submitted")
-                        order_status = 'Submitted'
+            
+            # Final check - if still no valid status, check parent_trade one more time
+            if order_status is None or order_status in ['PendingSubmit']:
+                order_status = parent_trade.orderStatus.status
+                if order_status in ['Cancelled', 'Rejected', 'Inactive']:
+                    error_msg = f"Order was {order_status}"
+                    # Try to get error message from log entries (check all logs, not just last)
+                    if parent_trade.log:
+                        for log_entry in reversed(parent_trade.log):  # Check from most recent to oldest
+                            if log_entry.message and len(log_entry.message) > len(error_msg):
+                                error_msg = log_entry.message
+                                break
+                    logger.warning(f"Bracket order {parent_order_id_str} final check: {order_status}")
+                    return OrderResult(
+                        success=False,
+                        error=error_msg,
+                        order_id=parent_order_id_str,
+                        status=OrderStatus.REJECTED if order_status == 'Rejected' else OrderStatus.CANCELLED
+                    )
+            
+            # Additional check: if order_status is Inactive/Cancelled/Rejected after loop, return error
+            if order_status in ['Cancelled', 'Rejected', 'Inactive']:
+                error_msg = f"Order was {order_status}"
+                # Try to get full error message from log entries
+                if parent_trade.log:
+                    for log_entry in reversed(parent_trade.log):
+                        if log_entry.message and ("KID" in log_entry.message or "No Trading Permission" in log_entry.message or "Ineligible" in log_entry.message):
+                            error_msg = log_entry.message
+                            break
+                        elif log_entry.message and len(log_entry.message) > len(error_msg):
+                            error_msg = log_entry.message
+                logger.warning(f"Bracket order {parent_order_id_str} final check: {order_status} - {error_msg[:100]}")
+                return OrderResult(
+                    success=False,
+                    error=error_msg,
+                    order_id=parent_order_id_str,
+                    status=OrderStatus.REJECTED if order_status == 'Rejected' else OrderStatus.CANCELLED
+                )
             
             # Order is submitted (or filled), record it
-            self.active_orders[parent_order_id] = {
+            self.active_orders[parent_order_id_str] = {
                 "symbol": symbol,
                 "action": action,
                 "quantity": quantity,
@@ -253,7 +300,7 @@ class OrderManager:
             
             return OrderResult(
                 success=True,
-                order_id=parent_order_id,
+                order_id=parent_order_id_str,
                 status=OrderStatus.SUBMITTED
             )
             

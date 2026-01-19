@@ -5,7 +5,7 @@ mode: paper  # paper | live
 ib:
   host: 127.0.0.1
   port: 4002  # 4002 for paper (TWS default), 7497 for IB Gateway paper, 7496 for live
-  client_id: 1  # Changed from 1 to avoid "client id already in use" error
+  client_id: 1  # Use different client ID to avoid "already in use" error
 
 # Risk Limits
 risk:
@@ -35,11 +35,28 @@ risk:
 # Strategy
 strategy:
   active: mean_reversion
-  symbols: ["TSLA", "NVDA"]  # Added volatile symbols for more RSI signals
+  symbols: [
+      # Regular ETFs (EU-compliant, no KID issues)
+    # Note: Many ETFs also require KID, so we focus on individual stocks
+    "SPY",    # S&P 500 ETF (usually works)
+    "QQQ",    # NASDAQ 100 ETF (usually works)
+    "IWM",    # Russell 2000 ETF (usually works)
+    # Volatile tech stocks (high beta for mean reversion, no KID issues)
+    "TSLA",   # Tesla
+    "NVDA",   # NVIDIA
+    "AMD",    # AMD
+    "COIN",   # Coinbase
+    "MARA",   # Marathon Digital (Bitcoin miner)
+    "RIOT",   # Riot Platforms (Bitcoin miner)
+    "MSTR",   # MicroStrategy (Bitcoin play)
+    # Small caps / High beta
+    "AXTI",   # AXT Inc
+    "CRCL"    # Circle (if available, otherwise remove)
+  ]
   timeframe: "5min"
   # Mean reversion strategy parameters (optional - defaults used if not specified)
-  rsi_oversold: 49.0  # Relaxed from 30.0 for more signals
-  rsi_overbought: 50.0  # Relaxed from 70.0 for more signals
+  rsi_oversold: 30.0  # Standard RSI oversold level
+  rsi_overbought: 70.0  # Standard RSI overbought level
   risk_pct: 0.05  # Risk percentage per trade (0.05% = $500 risk on $1M account, reduced for margin requirements)
 
 # Agentic RAG (for later phases)
@@ -48,7 +65,7 @@ agent:
   model: route-llm  # For RouteLLM, use: route-llm
   temperature: 0.1
   max_tokens: 1000
-  timeout_seconds: 10
+  timeout_seconds: 30
   api_base_url: https://routellm.abacus.ai/v1  # Uncomment for RouteLLM or other OpenAI-compatible APIs
   
   rag:

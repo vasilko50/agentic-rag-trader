@@ -126,24 +126,43 @@ class TestTradingLoop:
     
     @pytest.mark.asyncio
     async def test_trading_loop_no_signal(self, trading_loop, mock_components):
-        """Test trading loop when no signal generated."""
-        # Set shutdown flag after one iteration
+        """Test trading loop when no signal generated - verify single iteration behavior."""
+        # Set shutdown flag immediately after first account state call
         call_count = 0
         
-        async def limited_get_market_state():
+        async def limited_get_account_state():
             nonlocal call_count
             call_count += 1
-            if call_count > 1:
-                trading_loop.shutdown_flag = True
-            return {}
+            # Immediately set shutdown flag after first call
+            trading_loop.shutdown_flag = True
+            return {
+                "equity": 100000,
+                "daily_pnl": 0,
+                "weekly_pnl": 0,
+                "cash": 100000,
+                "margin_used": 0,
+                "positions": {}
+            }
         
-        trading_loop._get_market_state = limited_get_market_state
+        # Patch the IB client's get_account_state to control loop
+        mock_components["ib_client"].get_account_state = limited_get_account_state
         
-        # Should complete without errors
+        # Provide mock historical data
+        mock_components["ib_client"].get_historical_data = AsyncMock(return_value=[
+            {"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1000000}
+            for _ in range(50)
+        ])
+        
+        # Patch position_manager.get_positions
+        mock_components["position_manager"].get_positions = Mock(return_value={})
+        
+        # Run single iteration - should complete quickly since shutdown_flag is set immediately
         await trading_loop._trading_loop()
         
-        # Verify components were called
-        assert call_count > 0
+        # Verify at least one iteration happened
+        assert call_count >= 1
+        # Verify account snapshot was recorded
+        mock_components["data_recorder"].record_account_snapshot.assert_called()
     
     @pytest.mark.asyncio
     async def test_trading_loop_with_signal(self, trading_loop, mock_components):
@@ -168,23 +187,41 @@ class TestTradingLoop:
         # Make strategy return signal
         mock_components["strategy"].generate_signal = Mock(return_value=signal)
         
-        # Set shutdown flag after signal processing
+        # Set shutdown flag after signal processing via get_account_state
         call_count = 0
         
-        async def limited_get_market_state():
+        async def limited_get_account_state():
             nonlocal call_count
             call_count += 1
-            if call_count > 1:
+            if call_count >= 2:
                 trading_loop.shutdown_flag = True
-            return {}
+            return {
+                "equity": 100000,
+                "daily_pnl": 0,
+                "weekly_pnl": 0,
+                "cash": 100000,
+                "margin_used": 0,
+                "positions": {}
+            }
         
-        trading_loop._get_market_state = limited_get_market_state
+        mock_components["ib_client"].get_account_state = limited_get_account_state
+        mock_components["position_manager"].get_positions = Mock(return_value={})
         
-        # Run
-        await trading_loop._trading_loop()
+        # Provide mock historical data
+        mock_components["ib_client"].get_historical_data = AsyncMock(return_value=[
+            {"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1000000}
+            for _ in range(50)
+        ])
+        
+        # Run with timeout
+        try:
+            await asyncio.wait_for(trading_loop._trading_loop(), timeout=10.0)
+        except asyncio.TimeoutError:
+            trading_loop.shutdown_flag = True
+            pytest.fail("Trading loop did not complete in time")
         
         # Verify signal was processed (at least one call)
-        assert call_count > 0
+        assert call_count >= 1
     
     @pytest.mark.asyncio
     async def test_graceful_shutdown(self, trading_loop, mock_components):

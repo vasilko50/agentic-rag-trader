@@ -4,7 +4,8 @@ Trading Loop - Main event loop that coordinates all layers.
 
 import asyncio
 import signal
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any
 from loguru import logger
 
@@ -69,6 +70,13 @@ class TradingLoop:
         self.shutdown_flag = False
         self.loop_running = False
         
+        # Cooldown tracking for symbols (after failed orders)
+        self._symbol_cooldowns: Dict[str, datetime] = {}
+        self._cooldown_seconds = 60  # Wait 60 seconds after failed order
+        
+        # Blacklist for symbols that cannot be traded (e.g., no KID, no trading permission)
+        self._blacklisted_symbols: set = set()
+        
         # Setup signal handlers
         signal.signal(signal.SIGINT, self._signal_handler)
         signal.signal(signal.SIGTERM, self._signal_handler)
@@ -108,7 +116,7 @@ class TradingLoop:
                 try:
                     account_state = await asyncio.wait_for(
                         self.ib_client.get_account_state(),
-                        timeout=10.0  # Increased timeout
+                        timeout=30.0  # Increased timeout for RouteLLM
                     )
                 except asyncio.TimeoutError:
                     logger.error("Timeout getting account state")
@@ -168,6 +176,36 @@ class TradingLoop:
                 signal = None
                 for symbol in self.strategy.symbols:
                     try:
+                        # Check if symbol is on cooldown (after failed order)
+                        # Check if symbol is blacklisted (no trading permission, KID issues, etc.)
+                        if symbol in self._blacklisted_symbols:
+                            continue  # Skip blacklisted symbols silently
+                        
+                        if symbol in self._symbol_cooldowns:
+                            cooldown_until = self._symbol_cooldowns[symbol]
+                            if datetime.now(timezone.utc) < cooldown_until:
+                                remaining = (cooldown_until - datetime.now(timezone.utc)).seconds
+                                logger.debug(f"{symbol} on cooldown for {remaining}s after failed order")
+                                continue
+                            else:
+                                # Cooldown expired, remove it
+                                del self._symbol_cooldowns[symbol]
+                        
+                        # Check if we already have a position in this symbol
+                        existing_position = self.position_manager.get_position(symbol)
+                        if existing_position and existing_position.size != 0:
+                            logger.debug(f"Already have position in {symbol}, skipping signal generation")
+                            continue
+                        
+                        # Check if there's a pending order for this symbol
+                        pending_orders = [
+                            o for o in self.order_manager.active_orders.values()
+                            if o.get("symbol") == symbol and o.get("status") not in ["FILLED", "CANCELLED", "REJECTED"]
+                        ]
+                        if pending_orders:
+                            logger.debug(f"Pending order exists for {symbol}, skipping signal generation")
+                            continue
+                        
                         # Get historical data for symbol
                         historical_data = await self._get_historical_data(symbol)
                         
@@ -279,10 +317,10 @@ class TradingLoop:
                     )
                     agent_decision = await asyncio.wait_for(
                         self.agent.decide(signal, context, symbol_market_state),
-                        timeout=10.0
+                        timeout=30.0  # Increased timeout for RouteLLM
                     )
                 except asyncio.TimeoutError:
-                    logger.warning("LLM timeout, using fallback rule engine")
+                    logger.warning("LLM timeout (30s), using fallback rule engine")
                     if context is None:
                         context = self.context_builder.build_context(
                             signal, symbol_market_state, account_state
@@ -386,8 +424,34 @@ class TradingLoop:
                         )
                     else:
                         logger.error(f"Order placement failed: {order_result.error}")
-                        # Record circuit breaker rejection
-                        self.circuit_breaker.record_order_rejection()
+                        
+                        # Check if error is due to trading permission (KID, no permission, etc.)
+                        error_msg = order_result.error or ""
+                        if any(keyword in error_msg for keyword in ["No Trading Permission", "KID", "Ineligible", "does not have a KID"]):
+                            # Permanently blacklist this symbol
+                            self._blacklisted_symbols.add(adjusted_signal.symbol)
+                            logger.warning(
+                                f"Symbol {adjusted_signal.symbol} blacklisted due to trading permission issue: {error_msg[:100]}"
+                            )
+                            # Record as rejected signal
+                            self.data_recorder.record_rejected_signal(
+                                symbol=adjusted_signal.symbol,
+                                direction=adjusted_signal.direction,
+                                entry_price=adjusted_signal.entry_price,
+                                stop_loss=adjusted_signal.stop_loss,
+                                take_profit=adjusted_signal.take_profit,
+                                size=adjusted_signal.size,
+                                rejection_reason="NO_TRADING_PERMISSION",
+                                rejection_details=error_msg,
+                                strategy_name=adjusted_signal.strategy_name,
+                                signal_confidence=adjusted_signal.confidence
+                            )
+                        else:
+                            # Record circuit breaker rejection for other errors
+                            self.circuit_breaker.record_order_rejection()
+                            # Set cooldown for this symbol
+                            self._symbol_cooldowns[adjusted_signal.symbol] = datetime.now(timezone.utc) + timedelta(seconds=self._cooldown_seconds)
+                            logger.warning(f"{adjusted_signal.symbol} on cooldown for {self._cooldown_seconds}s after failed order")
                         
                 except Exception as e:
                     logger.error(f"Order execution error: {e}")
