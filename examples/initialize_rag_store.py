@@ -9,7 +9,7 @@ from pathlib import Path
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from agentic_rag.rag_store import RAGStore
+from agentic.rag_store import RAGStore
 from loguru import logger
 
 

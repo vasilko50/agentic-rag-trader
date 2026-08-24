@@ -94,7 +94,7 @@ class DeploymentManager:
         logger.info("Initializing RAG store...")
         
         try:
-            from agentic_rag.rag_store import RAGStore
+            from agentic.rag_store import RAGStore
             from pathlib import Path
             
             rag_store = RAGStore(

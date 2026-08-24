@@ -1,0 +1,62 @@
+[project]
+name = "agentic-rag-trader"
+version = "0.1.0"
+description = "Agentic RAG trading system on top of NautilusTrader"
+requires-python = ">=3.11"
+dependencies = [
+    "nautilus_trader[ib]==1.231.0",
+
+    # LLM & RAG
+    "openai>=1.0",
+    "anthropic>=0.7",
+    "chromadb>=0.4",
+    "sentence-transformers>=2.2",
+
+    # Historical market data (backtest catalog backfill)
+    "databento>=0.20",
+
+    # Narrowed own DB (agent decisions, RAG context log, risk verdicts, audit trail)
+    "sqlalchemy>=2.0",
+
+    # Utilities
+    "pydantic>=2.0",
+    "pyyaml>=6.0",
+    "python-dotenv>=1.0",
+    "loguru>=0.7",
+
+    # Monitoring
+    "streamlit>=1.28",
+    "plotly>=5.17",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4",
+    "pytest-asyncio>=0.21",
+    "pytest-mock>=3.11",
+]
+
+# pytest config lives in pytest.ini (it takes priority over
+# [tool.pytest.ini_options] when both exist, so keeping only one avoids
+# silent drift between the two).
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+# Explicit allowlist: the repo root also has non-package dirs (tests/,
+# testing/, examples/, deployment/, playbooks/) that setuptools' flat-layout
+# auto-discovery can't tell apart from real packages on its own.
+include = [
+    "agentic", "agentic.*",
+    "core", "core.*",
+    "database", "database.*",
+    "monitoring", "monitoring.*",
+    "nautilus_integration", "nautilus_integration.*",
+    "observability", "observability.*",
+    "orchestrator", "orchestrator.*",
+    "risk", "risk.*",
+    "runners", "runners.*",
+    "signals", "signals.*",
+]

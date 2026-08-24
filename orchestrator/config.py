@@ -84,6 +84,7 @@ class StrategyConfig(BaseModel):
     atr_period: Optional[int] = None
     risk_reward_ratio: Optional[float] = None
     risk_pct: Optional[float] = None
+    bb_touch_tolerance_pct: Optional[float] = None
 
 
 class DatabaseConfig(BaseModel):
@@ -98,6 +99,21 @@ class LoggingConfig(BaseModel):
     directory: str = "./logs"
 
 
+class BacktestingConfig(BaseModel):
+    """Backtesting / data catalog configuration.
+
+    Previously present in config.yaml but not modeled here, so pydantic
+    silently dropped it (BaseModel's default `extra="ignore"`) and every
+    consumer (the old backtester, the catalog backfill script) had to
+    hardcode its own defaults instead of reading this section.
+    """
+    commission_per_trade: float = 1.0
+    slippage_bps: float = 5.0
+    start_date: str = "2023-01-01"
+    end_date: str = "2024-12-31"
+    initial_capital: float = 100000
+
+
 class Config(BaseModel):
     """Main configuration class."""
     mode: str = "paper"  # paper | live
@@ -106,6 +122,7 @@ class Config(BaseModel):
     strategy: StrategyConfig = Field(default_factory=StrategyConfig)
     agent: AgentConfig = Field(default_factory=AgentConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
+    backtesting: BacktestingConfig = Field(default_factory=BacktestingConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
 
     @classmethod

@@ -4,7 +4,7 @@ mode: paper  # paper | live
 # IB Connection
 ib:
   host: 127.0.0.1
-  port: 4002  # 4002 for paper (TWS default), 7497 for IB Gateway paper, 7496 for live
+  port: 7497  # 7497 for TWS paper (confirmed in your TWS API settings), 4002 for IB Gateway paper, 7496 for live
   client_id: 1  # Use different client ID to avoid "already in use" error
 
 # Risk Limits
@@ -35,29 +35,41 @@ risk:
 # Strategy
 strategy:
   active: mean_reversion
+  # Trimmed from the original 12-symbol list to names that actually fit a
+  # mean-reversion (RSI + Bollinger) approach: liquid, tight spreads, and
+  # genuinely prone to reverting rather than trending. Dropped: COIN/MARA/
+  # RIOT/MSTR (four highly-correlated bitcoin-sentiment proxies that trend
+  # with crypto rather than reverting to a stable value — picking any one
+  # would be a cleaner bet than all four), AXTI (too thin/illiquid — spread
+  # would eat the edge), CRCL (too recent an IPO for reliable backtest history).
   symbols: [
-      # Regular ETFs (EU-compliant, no KID issues)
-    # Note: Many ETFs also require KID, so we focus on individual stocks
-    "SPY",    # S&P 500 ETF (usually works)
-    "QQQ",    # NASDAQ 100 ETF (usually works)
-    "IWM",    # Russell 2000 ETF (usually works)
-    # Volatile tech stocks (high beta for mean reversion, no KID issues)
-    "TSLA",   # Tesla
+    "SPY",    # S&P 500 ETF - the textbook mean-reversion instrument
+    "QQQ",    # NASDAQ 100 ETF
+    "IWM",    # Russell 2000 ETF
+    "TSLA",   # Tesla - liquid but more trend-prone; ATR sizing + playbook's 50% size cut apply
     "NVDA",   # NVIDIA
-    "AMD",    # AMD
-    "COIN",   # Coinbase
-    "MARA",   # Marathon Digital (Bitcoin miner)
-    "RIOT",   # Riot Platforms (Bitcoin miner)
-    "MSTR",   # MicroStrategy (Bitcoin play)
-    # Small caps / High beta
-    "AXTI",   # AXT Inc
-    "CRCL"    # Circle (if available, otherwise remove)
+    "AMD"     # AMD
   ]
   timeframe: "5min"
   # Mean reversion strategy parameters (optional - defaults used if not specified)
-  rsi_oversold: 30.0  # Standard RSI oversold level
-  rsi_overbought: 70.0  # Standard RSI overbought level
-  risk_pct: 0.05  # Risk percentage per trade (0.05% = $500 risk on $1M account, reduced for margin requirements)
+  # Loosened from the textbook 30/70 + 1% band-touch tolerance: a real
+  # backtest on real SPY data (2023-04 to 2024-12) fired only 6 signals in
+  # 21 months at the strict settings — statistically too thin to validate
+  # anything. 35/65 + 1.5% tolerance trades more often while staying within
+  # standard mean-reversion ranges (not e.g. 40/60, which would blur into
+  # noise-trading).
+  rsi_oversold: 35.0
+  rsi_overbought: 65.0
+  bb_touch_tolerance_pct: 1.5
+  # Was 0.05% — a leftover from an old $1M-account assumption elsewhere in
+  # the repo's history. On the $100k accounts these backtests actually use,
+  # that risked $50/trade, which is why every win/loss came out to $10-30:
+  # position sizing was accidentally tiny, not the strategy being weak.
+  # 1.0% matches AgenticStrategyConfig's own default and RiskLimits'
+  # MAX_RISK_PER_TRADE_PCT ceiling (also 1.0%), so this isn't "aggressive"
+  # relative to the hard risk governance — it's what the risk engine was
+  # already designed to allow.
+  risk_pct: 1.0
 
 # Agentic RAG (for later phases)
 agent:
@@ -108,7 +120,7 @@ performance:
 backtesting:
   commission_per_trade: 1.0  # USD
   slippage_bps: 5  # Basis points (0.05%)
-  start_date: "2023-01-01"
+  start_date: "2023-04-01"  # Databento DBEQ.BASIC history starts 2023-03-28
   end_date: "2024-12-31"
   initial_capital: 100000
 
