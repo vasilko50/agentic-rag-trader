@@ -150,6 +150,19 @@ class DonchianTrendStrategy(Strategy):
         if ready and not halted:
             self._roll_pnl_windows_if_needed(bar)
             self._process_signal(bar, entry_upper_prev, entry_lower_prev, exit_upper_prev, exit_lower_prev)
+        elif halted:
+            # Circuit breaker tripped (possibly by another instrument in
+            # a shared-state portfolio setup, not necessarily this one —
+            # see nautilus_integration/risk_actor.py). No new signals, and
+            # any still-resting entry/bracket orders on this instrument
+            # get pulled too; already-open positions keep their protective
+            # stop/take-profit (those are separate child orders, not
+            # cancelled here) rather than being force-flattened.
+            open_orders = self.cache.orders_open(instrument_id=self.instrument.id, strategy_id=self.id)
+            entry_orders = [o for o in open_orders if o.tags and "ENTRY" in o.tags]
+            if entry_orders:
+                self.log.warning(f"Circuit breaker halted — cancelling {len(entry_orders)} resting entry order(s)")
+                self.cancel_orders(entry_orders)
 
         self.entry_channel.update_raw(float(bar.high), float(bar.low))
         self.exit_channel.update_raw(float(bar.high), float(bar.low))
