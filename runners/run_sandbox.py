@@ -34,6 +34,15 @@ runners/run_trend_portfolio_backtest.py.
 Usage:
     python runners/run_sandbox.py
     python runners/run_sandbox.py --symbols CL GC ZN   # smaller first run
+
+    # If a couple of weeks pass with zero trades, that's not informative
+    # on its own (55/20 is meant to be infrequent) — the signal->order
+    # path itself hasn't been exercised. Run a SEPARATE, parallel instance
+    # with a much shorter window purely to force triggers and prove the
+    # plumbing works; --entry-period/--exit-period already support this.
+    # The production parameter stays 55/20 (docs/trend_following_25market_preregistration.md)
+    # — this is a diagnostic run, not a proposal to change it there.
+    python runners/run_sandbox.py --entry-period 20 --exit-period 10 --sandbox-venue SANDBOX-PLUMBING
 """
 
 from __future__ import annotations
@@ -96,6 +105,12 @@ def parse_args() -> argparse.Namespace:
         help="Every strategy instance AND the RiskActor point at this same file — see nautilus_integration/risk_actor.py",
     )
     parser.add_argument("--audit-db-dir", default="./data/sandbox_audit")
+    parser.add_argument(
+        "--drawdown-limit-pct", type=float, default=15.0,
+        help="Portfolio high-water-mark drawdown hard limit — decided in advance from the "
+        "reconciled 26-market backtest's real equity curve (-51.85%% peak-to-trough), not a "
+        "number to change mid-drawdown. See nautilus_integration/risk_actor.py.",
+    )
     return parser.parse_args()
 
 
@@ -178,7 +193,9 @@ def main() -> int:
 
     risk_actor_config = RiskActorConfig(
         bar_types=bar_type_strs,
+        venue=args.sandbox_venue,
         circuit_breaker_state_path=args.shared_circuit_breaker_path,
+        drawdown_limit_pct=args.drawdown_limit_pct,
     )
     node.trader.add_actor(RiskActor(config=risk_actor_config))
 
