@@ -63,6 +63,8 @@ def parse_args() -> argparse.Namespace:
         "--disable-circuit-breaker", action="store_true",
         help="Skip the circuit breaker's should_halt() gate — see run_trend_backtest.py's flag of the same name.",
     )
+    parser.add_argument("--entry-period", type=int, default=20, help="Donchian entry-breakout lookback (bars)")
+    parser.add_argument("--exit-period", type=int, default=10, help="Donchian exit-breakout lookback (bars)")
     return parser.parse_args()
 
 
@@ -108,6 +110,8 @@ def main() -> int:
             bar_type=bar_type,
             contract_multiplier=contract_multiplier,
             circuit_breaker_enabled=not args.disable_circuit_breaker,
+            entry_period=args.entry_period,
+            exit_period=args.exit_period,
             order_id_tag=symbol_root,
             audit_db_path=f"{args.audit_db_dir}/{args.run_tag}_{symbol_root}.db",
             circuit_breaker_state_path=f"{args.circuit_breaker_dir}/{args.run_tag}_{symbol_root}.json",

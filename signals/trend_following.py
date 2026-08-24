@@ -78,10 +78,23 @@ def _position_size(
     return Decimal(max(0, size))
 
 
-def evaluate_entry(features: Mapping[str, Any], params: DonchianParams) -> TradeIntent | None:
+def evaluate_entry(
+    features: Mapping[str, Any], params: DonchianParams
+) -> tuple[TradeIntent | None, str | None]:
     """Breakout entry: LONG if this bar's high cleared the entry-period
     Donchian upper band *as it stood before this bar*, SHORT if this
     bar's low broke the prior lower band.
+
+    Returns ``(intent, rejection_reason)``: ``rejection_reason`` is
+    ``None`` whenever ``intent`` is returned, or when there simply was no
+    breakout this bar. It's set to a specific string when a breakout DID
+    fire but was rejected before becoming a TradeIntent (currently
+    ``REJECTED_ZERO_SIZE`` or ``REJECTED_INVALID_STOP_GEOMETRY``) — the
+    caller should audit-log these explicitly rather than silently
+    treating them the same as "no signal" (see
+    ``nautilus_integration/trend_strategy.py``: an unlogged zero-size
+    rejection is indistinguishable from "the strategy is just quiet",
+    which is exactly the wrong thing to be silent about in live trading).
 
     Expected ``features`` keys (built by
     ``nautilus_integration/trend_strategy.py`` — the "prev" channel
@@ -95,13 +108,13 @@ def evaluate_entry(features: Mapping[str, Any], params: DonchianParams) -> Trade
         generated_at
     """
     if features["current_position_qty"] != 0:
-        return None
+        return None, None
 
     entry_upper_prev = features["entry_upper_prev"]
     entry_lower_prev = features["entry_lower_prev"]
     atr = features["atr"]
     if entry_upper_prev is None or entry_lower_prev is None or atr is None:
-        return None
+        return None, None
 
     price = features["price"]
     high = features["high"]
@@ -125,13 +138,19 @@ def evaluate_entry(features: Mapping[str, Any], params: DonchianParams) -> Trade
             # practice during the 2020-03 CL crash (extreme ATR on a
             # low, falling price). Not a tradeable stop geometry; skip
             # rather than let TradeIntent's positivity check crash the run.
-            return None
+            return None, "REJECTED_INVALID_STOP_GEOMETRY"
         qty = _position_size(
             entry_price, stop_loss, features["account_equity"],
             params.risk_pct, params.max_position_size_pct, contract_multiplier,
         )
         if qty <= 0:
-            return None
+            # A real breakout fired but sizing rounded to zero contracts
+            # (e.g. one contract's notional alone exceeds
+            # max_position_size_pct of equity) — this must not be a silent
+            # no-op: in live/paper trading this is indistinguishable from
+            # "no signal" unless it's logged explicitly. See
+            # nautilus_integration/trend_strategy.py's audit call.
+            return None, "REJECTED_ZERO_SIZE"
         return TradeIntent(
             side=Side.LONG,
             entry_price=entry_price,
@@ -141,20 +160,20 @@ def evaluate_entry(features: Mapping[str, Any], params: DonchianParams) -> Trade
             confidence=0.6,
             reason=f"Donchian breakout LONG: high {high} broke {params.entry_period}-bar upper {entry_upper_prev}",
             **common,
-        )
+        ), None
 
     if low < entry_lower_prev:
         entry_price = price
         stop_loss = entry_price + (atr * params.atr_stop_multiplier)
         take_profit = entry_price - (atr * params.atr_stop_multiplier * params.backstop_reward_multiple)
         if stop_loss <= 0 or take_profit <= 0:
-            return None
+            return None, "REJECTED_INVALID_STOP_GEOMETRY"
         qty = _position_size(
             entry_price, stop_loss, features["account_equity"],
             params.risk_pct, params.max_position_size_pct, contract_multiplier,
         )
         if qty <= 0:
-            return None
+            return None, "REJECTED_ZERO_SIZE"
         return TradeIntent(
             side=Side.SHORT,
             entry_price=entry_price,
@@ -164,7 +183,9 @@ def evaluate_entry(features: Mapping[str, Any], params: DonchianParams) -> Trade
             confidence=0.6,
             reason=f"Donchian breakout SHORT: low {low} broke {params.exit_period}-bar lower {entry_lower_prev}",
             **common,
-        )
+        ), None
+
+    return None, None
 
     return None
 

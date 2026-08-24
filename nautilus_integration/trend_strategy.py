@@ -195,8 +195,18 @@ class DonchianTrendStrategy(Strategy):
             "generated_at": bar_time,
         }
 
-        intent = evaluate_entry(features, self.donchian_params)
+        intent, rejection_reason = evaluate_entry(features, self.donchian_params)
         if intent is None:
+            if rejection_reason is not None:
+                # A breakout genuinely fired but was rejected before
+                # becoming a trade — must not be silent, in live trading
+                # this is indistinguishable from "no signal" otherwise.
+                self.log.warning(f"Signal rejected: {rejection_reason}")
+                self.audit_log.record_fallback_event(
+                    reason=rejection_reason,
+                    detail=f"price={features['price']} atr={features['atr']}",
+                    instrument_id=str(self.instrument.id),
+                )
             return
 
         pre_verdict = self.risk_engine.check(intent, account, current_time=bar_time)

@@ -100,6 +100,31 @@ FUTURES_SPECS: dict[str, FuturesSpec] = {
     "ZC": FuturesSpec(multiplier=50, price_precision=2, exchange="XCBT", underlying="ZC"),
     "ZN": FuturesSpec(multiplier=1_000, price_precision=6, exchange="XCBT", underlying="ZN"),
     "MCL": FuturesSpec(multiplier=100, price_precision=2, exchange="XNYM", underlying="CL"),
+    # --- 25-market expansion (docs/trend_following_25market_preregistration.md) ---
+    # All multipliers below cross-checked against each product's known
+    # real tick dollar-value (min_price_increment x multiplier should
+    # equal that figure) before trusting them — same cents-quoted-grain
+    # and percent-of-par-note traps as ZC/ZN caught two of these
+    # (ZS/ZW/LE quote in cents/lb or cents/bushel like corn; ZB/ZF/ZT
+    # quote in % of par like ZN).
+    "RB": FuturesSpec(multiplier=42_000, price_precision=4, exchange="XNYM", underlying="RB"),   # RBOB gasoline, tick $4.20
+    "HO": FuturesSpec(multiplier=42_000, price_precision=4, exchange="XNYM", underlying="HO"),   # heating oil, tick $4.20
+    "SI": FuturesSpec(multiplier=5_000, price_precision=3, exchange="XCEC", underlying="SI"),    # silver, tick $25.00
+    "PL": FuturesSpec(multiplier=50, price_precision=2, exchange="XNYM", underlying="PL"),        # platinum, tick $5.00
+    "ZS": FuturesSpec(multiplier=50, price_precision=2, exchange="XCBT", underlying="ZS"),        # soybeans (cents/bu), tick $12.50
+    "ZW": FuturesSpec(multiplier=50, price_precision=2, exchange="XCBT", underlying="ZW"),        # wheat (cents/bu), tick $12.50
+    "ZM": FuturesSpec(multiplier=100, price_precision=2, exchange="XCBT", underlying="ZM"),       # soybean meal ($/ton), tick $10.00
+    "LE": FuturesSpec(multiplier=400, price_precision=3, exchange="XCME", underlying="LE"),       # live cattle (cents/lb), tick $10.00
+    "ZB": FuturesSpec(multiplier=1_000, price_precision=5, exchange="XCBT", underlying="ZB"),     # 30Y bond (% of par), tick $31.25
+    "ZF": FuturesSpec(multiplier=1_000, price_precision=7, exchange="XCBT", underlying="ZF"),     # 5Y note (% of par), tick $7.8125
+    "ZT": FuturesSpec(multiplier=2_000, price_precision=8, exchange="XCBT", underlying="ZT"),     # 2Y note (% of par), tick $7.8125
+    "6A": FuturesSpec(multiplier=100_000, price_precision=5, exchange="XCME", underlying="6A"),   # AUD, tick $5.00
+    "6B": FuturesSpec(multiplier=62_500, price_precision=4, exchange="XCME", underlying="6B"),    # GBP, tick $6.25
+    "6C": FuturesSpec(multiplier=100_000, price_precision=5, exchange="XCME", underlying="6C"),   # CAD, tick $5.00
+    "6S": FuturesSpec(multiplier=125_000, price_precision=5, exchange="XCME", underlying="6S"),   # CHF, tick $6.25
+    "RTY": FuturesSpec(multiplier=50, price_precision=2, exchange="XCME", underlying="RTY"),      # Russell 2000, tick $5.00
+    "YM": FuturesSpec(multiplier=5, price_precision=0, exchange="XCBT", underlying="YM"),         # Dow, tick $5.00
+    "NKD": FuturesSpec(multiplier=5, price_precision=0, exchange="XCME", underlying="NKD"),       # Nikkei 225/USD, tick $25.00
 }
 
 
