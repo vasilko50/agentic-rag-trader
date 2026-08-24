@@ -64,6 +64,7 @@ def run_portfolio(
     exit_period: int,
     run_tag: str,
     catalog_path: str = "./data/catalog",
+    pessimistic: bool = False,
 ) -> dict:
     cmd = [
         sys.executable, "runners/run_trend_portfolio_backtest.py",
@@ -80,6 +81,8 @@ def run_portfolio(
         cmd += ["--start-date", start_date]
     if end_date:
         cmd += ["--end-date", end_date]
+    if pessimistic:
+        cmd += ["--pessimistic"]
 
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     row = {"ok": result.returncode == 0, "error": None}

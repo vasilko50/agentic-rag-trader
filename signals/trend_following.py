@@ -103,9 +103,18 @@ def evaluate_entry(
     already includes its own extreme):
 
         instrument_id, timeframe, price, high, low,
-        entry_upper_prev, entry_lower_prev, atr,
+        entry_upper_prev, entry_lower_prev, atr, tick_size,
         current_position_qty, account_equity, contract_multiplier,
         generated_at
+
+    ``entry_price`` on the returned intent is the breakout *trigger*
+    level (``entry_upper_prev``/``entry_lower_prev``), not the bar's
+    close — the caller submits this as a MARKET_IF_TOUCHED trigger, not
+    a limit. Adjusted one tick *against* the position (worse, not
+    better) to avoid assuming a perfect fill exactly at the level: a
+    breakout entry is momentum-chasing, and a walk-forward test caught
+    every LIMIT-at-close fill landing better than its signal price,
+    which is backwards for this entry style.
     """
     if features["current_position_qty"] != 0:
         return None, None
@@ -116,9 +125,9 @@ def evaluate_entry(
     if entry_upper_prev is None or entry_lower_prev is None or atr is None:
         return None, None
 
-    price = features["price"]
     high = features["high"]
     low = features["low"]
+    tick_size = features["tick_size"]
     contract_multiplier = features["contract_multiplier"]
 
     common = dict(
@@ -130,7 +139,9 @@ def evaluate_entry(
     )
 
     if high > entry_upper_prev:
-        entry_price = price
+        # Worse than the trigger, not better: chasing a breakout means
+        # accepting a fill at-or-above the level, never below it.
+        entry_price = entry_upper_prev + tick_size
         stop_loss = entry_price - (atr * params.atr_stop_multiplier)
         take_profit = entry_price + (atr * params.atr_stop_multiplier * params.backstop_reward_multiple)
         if stop_loss <= 0 or take_profit <= 0:
@@ -163,7 +174,9 @@ def evaluate_entry(
         ), None
 
     if low < entry_lower_prev:
-        entry_price = price
+        # Worse than the trigger, not better: chasing a breakdown means
+        # accepting a fill at-or-below the level, never above it.
+        entry_price = entry_lower_prev - tick_size
         stop_loss = entry_price + (atr * params.atr_stop_multiplier)
         take_profit = entry_price - (atr * params.atr_stop_multiplier * params.backstop_reward_multiple)
         if stop_loss <= 0 or take_profit <= 0:

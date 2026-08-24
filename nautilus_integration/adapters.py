@@ -113,20 +113,41 @@ def build_bracket_order(
     order_factory: OrderFactory,
     instrument: Instrument,
     intent: TradeIntent,
+    entry_order_type: OrderType = OrderType.LIMIT,
 ) -> OrderList:
     """Build a bracket order (entry + stop-loss + take-profit) from a
-    TradeIntent. The entry is a LIMIT order at ``intent.entry_price``,
-    matching the original system's design (a patient limit entry, not a
-    market order) — SL/TP live on the venue side via the bracket's
-    child orders, which is the actual point of this migration: the
-    strategy no longer has to watch prices itself to trigger an exit.
+    TradeIntent.
+
+    ``entry_order_type`` matters more than it looks: a LIMIT entry (the
+    default, matching the original mean-reversion design — a patient
+    entry waiting for price to come to you) assumes you get filled AT
+    ``intent.entry_price`` *or better*. That's the right assumption for
+    a mean-reversion dip-buy, but backwards for a breakout entry, where
+    ``intent.entry_price`` is the level price broke through — you're
+    chasing momentum, not waiting for a pullback, so realistic execution
+    is *at or worse* than that level. Callers entering on a breakout
+    (``nautilus_integration/trend_strategy.py``) must pass
+    ``entry_order_type=OrderType.MARKET_IF_TOUCHED``, which converts to
+    a market order once ``intent.entry_price`` (used here as the
+    trigger, not a limit) is touched — this was caught only after a
+    16-market walk-forward test showed every logged fill landing
+    *better* than its signal price, which a LIMIT entry search on daily
+    bars will always do when price gaps through it.
+
+    SL/TP live on the venue side via the bracket's child orders either
+    way, which is the actual point of this migration: the strategy no
+    longer has to watch prices itself to trigger an exit.
     """
-    return order_factory.bracket(
+    kwargs = dict(
         instrument_id=instrument.id,
         order_side=side_to_order_side(intent.side),
         quantity=decimal_to_quantity(intent.requested_qty, instrument),
-        entry_order_type=OrderType.LIMIT,
-        entry_price=decimal_to_price(intent.entry_price, instrument),
+        entry_order_type=entry_order_type,
         sl_trigger_price=decimal_to_price(intent.stop_loss, instrument),
         tp_price=decimal_to_price(intent.take_profit, instrument),
     )
+    if entry_order_type == OrderType.MARKET_IF_TOUCHED:
+        kwargs["entry_trigger_price"] = decimal_to_price(intent.entry_price, instrument)
+    else:
+        kwargs["entry_price"] = decimal_to_price(intent.entry_price, instrument)
+    return order_factory.bracket(**kwargs)

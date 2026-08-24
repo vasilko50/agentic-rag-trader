@@ -26,6 +26,7 @@ from typing import Optional
 
 from nautilus_trader.indicators.volatility import AverageTrueRange, DonchianChannel
 from nautilus_trader.model.data import Bar
+from nautilus_trader.model.enums import OrderType
 from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.model.position import Position
 from nautilus_trader.trading.strategy import Strategy
@@ -192,6 +193,7 @@ class DonchianTrendStrategy(Strategy):
             "current_position_qty": current_qty,
             "account_equity": account.equity,
             "contract_multiplier": Decimal(str(self.config.contract_multiplier)),
+            "tick_size": Decimal(str(self.instrument.price_increment)),
             "generated_at": bar_time,
         }
 
@@ -222,7 +224,10 @@ class DonchianTrendStrategy(Strategy):
             self.log.warning(f"POST risk check rejected: {post_verdict.reason}")
             return
 
-        order_list = build_bracket_order(self.order_factory, self.instrument, intent)
+        order_list = build_bracket_order(
+            self.order_factory, self.instrument, intent,
+            entry_order_type=OrderType.MARKET_IF_TOUCHED,
+        )
         self.submit_order_list(order_list)
         self.log.info(
             f"Submitted breakout bracket: {intent.side.value} {intent.requested_qty} "

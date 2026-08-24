@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import pandas as pd
 from loguru import logger
 from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
+from nautilus_trader.backtest.models import PerContractFeeModel
 from nautilus_trader.model.currencies import USD
 from nautilus_trader.model.data import BarType
 from nautilus_trader.model.enums import AccountType, OmsType
@@ -65,6 +66,13 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--entry-period", type=int, default=20, help="Donchian entry-breakout lookback (bars)")
     parser.add_argument("--exit-period", type=int, default=10, help="Donchian exit-breakout lookback (bars)")
+    parser.add_argument(
+        "--pessimistic", action="store_true",
+        help="Realistic-cost mode: $4/contract/side commission (PerContractFeeModel). "
+        "Slippage is handled separately, at the signal level (see "
+        "signals/trend_following.py), not here — a FillModel-based attempt "
+        "(OneTickSlippageFillModel) was found to behave unrealistically on daily bars.",
+    )
     return parser.parse_args()
 
 
@@ -74,6 +82,20 @@ def main() -> int:
     Path(args.audit_db_dir).mkdir(parents=True, exist_ok=True)
     Path(args.circuit_breaker_dir).mkdir(parents=True, exist_ok=True)
 
+    fee_model = None
+    if args.pessimistic:
+        fee_model = PerContractFeeModel(commission=Money(4.0, USD))
+        logger.info(
+            "Pessimistic mode: $4/contract/side commission. Slippage is NOT modeled "
+            "via FillModel here — OneTickSlippageFillModel was tried and found "
+            "unreliable on daily bars (every logged fill came out *better* than its "
+            "signal price, the opposite of realistic slippage). The adverse-price "
+            "adjustment now lives in signals/trend_following.py's entry_price "
+            "calculation itself (1 tick against the position, deterministic, "
+            "auditable), combined with MARKET_IF_TOUCHED entries so the backtest "
+            "isn't assuming a favorable limit fill on a breakout."
+        )
+
     engine = BacktestEngine(config=BacktestEngineConfig(trader_id="TREND-PORTFOLIO-001"))
     engine.add_venue(
         venue=Venue("GLBX"),
@@ -81,6 +103,7 @@ def main() -> int:
         account_type=AccountType.MARGIN,
         base_currency=USD,
         starting_balances=[Money(args.initial_capital, USD)],
+        fee_model=fee_model,
     )
 
     loaded = []
