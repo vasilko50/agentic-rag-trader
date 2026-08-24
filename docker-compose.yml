@@ -1,0 +1,13 @@
+services:
+  trader:
+    build: .
+    image: agentic-rag-trader:latest
+    env_file:
+      - .env
+    volumes:
+      # Bind-mount the whole project so source edits take effect immediately
+      # (PYTHONPATH=/app makes the live source win over the pip-installed
+      # copy baked into the image) — only dependency changes need a rebuild.
+      - .:/app
+    stdin_open: true
+    tty: true
