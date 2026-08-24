@@ -1,0 +1,276 @@
+"""DonchianTrendStrategy — the smallest-step trend-following test from
+``docs/trend_following_mcl_preregistration.md``.
+
+Deliberately minimal, unlike ``AgenticStrategy``: no agent review, no
+regime filter, no RAG. Just the raw Donchian breakout signal against the
+same hard risk engine / circuit breaker / audit log the mean-reversion
+strategy uses. The point of this run is a go/no-go read on whether the
+signal has anything to it before any of that complexity gets added.
+
+The one real wrinkle versus ``AgenticStrategy``: the entry/exit Donchian
+channels are updated *manually* here, not via ``register_indicator_for_bars``
+(which updates registered indicators before ``on_bar`` runs). A breakout
+check against a channel that already includes the current bar's own
+high/low is tautological — of course the bar "broke out" of a range that
+was just stretched by that very bar. So each bar's signal check reads the
+channel's value *before* this bar is folded in, and only then updates it
+for next time.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+from typing import Optional
+
+from nautilus_trader.indicators.volatility import AverageTrueRange, DonchianChannel
+from nautilus_trader.model.data import Bar
+from nautilus_trader.model.instruments import Instrument
+from nautilus_trader.model.position import Position
+from nautilus_trader.trading.strategy import Strategy
+
+from core.enums import Side
+from core.types import AccountSnapshot
+from database.db_manager import DatabaseManager
+from nautilus_integration.adapters import build_bracket_order, position_to_snapshot
+from nautilus_integration.trend_config import DonchianStrategyConfig
+from observability.audit_log import AuditLog
+from risk.circuit_breaker import CircuitBreaker
+from risk.engine import RiskEngine
+from risk.limits import RiskLimits
+from signals.trend_following import DonchianParams, evaluate_entry, evaluate_exit
+
+
+class DonchianTrendStrategy(Strategy):
+    """Donchian breakout trend-following strategy — see module docstring."""
+
+    def __init__(self, config: DonchianStrategyConfig) -> None:
+        super().__init__(config)
+
+        self.instrument: Optional[Instrument] = None
+        self.entry_channel: Optional[DonchianChannel] = None
+        self.exit_channel: Optional[DonchianChannel] = None
+        self.atr: Optional[AverageTrueRange] = None
+
+        self.donchian_params: Optional[DonchianParams] = None
+        self.risk_engine: Optional[RiskEngine] = None
+        self.circuit_breaker: Optional[CircuitBreaker] = None
+        self.audit_log: Optional[AuditLog] = None
+
+        self._day_start_equity: Optional[Decimal] = None
+        self._current_trading_day: Optional[date] = None
+        self._week_start_equity: Optional[Decimal] = None
+        self._current_trading_week: Optional[tuple[int, int]] = None
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def on_start(self) -> None:
+        self.instrument = self.cache.instrument(self.config.instrument_id)
+        if self.instrument is None:
+            self.log.error(f"Could not find instrument {self.config.instrument_id}")
+            self.stop()
+            return
+
+        self.entry_channel = DonchianChannel(period=self.config.entry_period)
+        self.exit_channel = DonchianChannel(period=self.config.exit_period)
+        self.atr = AverageTrueRange(period=self.config.atr_period)
+        # ATR auto-registers fine (a stop-distance measure has no
+        # lookahead problem); the two Donchian channels are updated
+        # manually in on_bar, deliberately not registered here.
+        self.register_indicator_for_bars(self.config.bar_type, self.atr)
+
+        self.donchian_params = DonchianParams(
+            strategy_id=self.config.strategy_label,
+            entry_period=self.config.entry_period,
+            exit_period=self.config.exit_period,
+            atr_stop_multiplier=Decimal(str(self.config.atr_stop_multiplier)),
+            backstop_reward_multiple=Decimal(str(self.config.backstop_reward_multiple)),
+            risk_pct=Decimal(str(self.config.risk_pct)),
+            max_position_size_pct=Decimal(str(self.config.max_position_size_pct)),
+        )
+
+        risk_limits = RiskLimits(
+            MAX_DAILY_LOSS_PCT=self.config.max_daily_loss_pct,
+            MAX_WEEKLY_LOSS_PCT=self.config.max_weekly_loss_pct,
+            MAX_POSITION_SIZE_PCT=self.config.max_position_size_pct,
+            MAX_OPEN_POSITIONS=self.config.max_open_positions,
+            MAX_LEVERAGE=self.config.max_leverage,
+            MIN_ACCOUNT_EQUITY=self.config.min_account_equity,
+            MAX_RISK_PER_TRADE_PCT=self.config.max_risk_per_trade_pct,
+            MIN_RISK_REWARD_RATIO=self.config.min_risk_reward_ratio,
+            TRADING_HOURS_START=self.config.trading_hours_start,
+            TRADING_HOURS_END=self.config.trading_hours_end,
+            TRADING_HOURS_TIMEZONE=self.config.trading_hours_timezone,
+        )
+        self.risk_engine = RiskEngine(risk_limits)
+
+        self.circuit_breaker = CircuitBreaker(
+            state_file=Path(self.config.circuit_breaker_state_path),
+            max_consecutive_losses=self.config.max_consecutive_losses,
+            max_losses_in_10=self.config.max_losses_in_10,
+        )
+
+        db_manager = DatabaseManager(db_path=self.config.audit_db_path)
+        self.audit_log = AuditLog(db_manager)
+
+        self.subscribe_bars(self.config.bar_type)
+
+    def on_stop(self) -> None:
+        self.unsubscribe_bars(self.config.bar_type)
+
+    def on_position_closed(self, position: Position) -> None:
+        if position.instrument_id != self.instrument.id:
+            return
+        pnl = float(position.realized_pnl) if position.realized_pnl else 0.0
+        self.circuit_breaker.record_trade(pnl)
+        if self.circuit_breaker.should_halt():
+            self.log.warning(f"Circuit breaker triggered: {self.circuit_breaker.state.halt_reason}")
+
+    # ------------------------------------------------------------------
+    # Decision pipeline
+    # ------------------------------------------------------------------
+
+    def on_bar(self, bar: Bar) -> None:
+        # Capture channel state *before* this bar folds in, so the
+        # breakout check below can't be tautological. Applies even while
+        # not yet initialized / while halted, so the channels stay
+        # correctly warmed up regardless of trading state.
+        entry_upper_prev = self.entry_channel.upper if self.entry_channel.initialized else None
+        entry_lower_prev = self.entry_channel.lower if self.entry_channel.initialized else None
+        exit_upper_prev = self.exit_channel.upper if self.exit_channel.initialized else None
+        exit_lower_prev = self.exit_channel.lower if self.exit_channel.initialized else None
+
+        ready = self.atr.initialized and self.entry_channel.initialized and self.exit_channel.initialized
+        halted = self.config.circuit_breaker_enabled and self.circuit_breaker.should_halt()
+
+        if ready and not halted:
+            self._roll_pnl_windows_if_needed(bar)
+            self._process_signal(bar, entry_upper_prev, entry_lower_prev, exit_upper_prev, exit_lower_prev)
+
+        self.entry_channel.update_raw(float(bar.high), float(bar.low))
+        self.exit_channel.update_raw(float(bar.high), float(bar.low))
+
+    def _process_signal(
+        self,
+        bar: Bar,
+        entry_upper_prev: Optional[float],
+        entry_lower_prev: Optional[float],
+        exit_upper_prev: Optional[float],
+        exit_lower_prev: Optional[float],
+    ) -> None:
+        account = self._account_snapshot()
+        position = self._current_position()
+        bar_time = datetime.fromtimestamp(bar.ts_event / 1e9, tz=timezone.utc)
+
+        if position is not None and position.signed_qty != 0:
+            side = Side.LONG if position.signed_qty > 0 else Side.SHORT
+            features = {
+                "high": float(bar.high),
+                "low": float(bar.low),
+                "exit_upper_prev": exit_upper_prev,
+                "exit_lower_prev": exit_lower_prev,
+            }
+            if evaluate_exit(features, side):
+                self.log.info(f"Exit-channel breach — closing {side.value} position")
+                self.cancel_all_orders(self.instrument.id)
+                self.close_position(position)
+            return
+
+        current_qty = Decimal(0)
+        features = {
+            "instrument_id": str(self.instrument.id),
+            "timeframe": self.config.timeframe,
+            "price": Decimal(str(bar.close)),
+            "high": Decimal(str(bar.high)),
+            "low": Decimal(str(bar.low)),
+            "entry_upper_prev": Decimal(str(entry_upper_prev)) if entry_upper_prev is not None else None,
+            "entry_lower_prev": Decimal(str(entry_lower_prev)) if entry_lower_prev is not None else None,
+            "atr": Decimal(str(self.atr.value)) if self.atr.initialized else None,
+            "current_position_qty": current_qty,
+            "account_equity": account.equity,
+            "contract_multiplier": Decimal(str(self.config.contract_multiplier)),
+            "generated_at": bar_time,
+        }
+
+        intent = evaluate_entry(features, self.donchian_params)
+        if intent is None:
+            return
+
+        pre_verdict = self.risk_engine.check(intent, account, current_time=bar_time)
+        self.audit_log.record_risk_verdict(intent, pre_verdict, stage="PRE")
+        if not pre_verdict.approved:
+            self.log.info(f"PRE risk check rejected: {pre_verdict.reason}")
+            return
+        intent = intent.with_qty(pre_verdict.approved_qty)
+
+        post_verdict = self.risk_engine.check(intent, account, current_time=bar_time)
+        self.audit_log.record_risk_verdict(intent, post_verdict, stage="POST")
+        if not post_verdict.approved:
+            self.log.warning(f"POST risk check rejected: {post_verdict.reason}")
+            return
+
+        order_list = build_bracket_order(self.order_factory, self.instrument, intent)
+        self.submit_order_list(order_list)
+        self.log.info(
+            f"Submitted breakout bracket: {intent.side.value} {intent.requested_qty} "
+            f"{intent.instrument_id} @ {intent.entry_price} "
+            f"(SL {intent.stop_loss}, backstop TP {intent.take_profit})"
+        )
+
+    # ------------------------------------------------------------------
+    # Nautilus state -> core types (mirrors AgenticStrategy)
+    # ------------------------------------------------------------------
+
+    def _current_position(self) -> Optional[Position]:
+        positions = self.cache.positions_open(instrument_id=self.instrument.id, strategy_id=self.id)
+        return positions[0] if positions else None
+
+    def _account_snapshot(self) -> AccountSnapshot:
+        venue = self.instrument.id.venue
+        account = self.portfolio.account(venue)
+        currency = self.instrument.quote_currency
+
+        equity = account.balance_total(currency).as_decimal()
+        cash = account.balance_free(currency).as_decimal()
+        margin_used = account.balance_locked(currency).as_decimal()
+
+        daily_pnl = equity - self._day_start_equity if self._day_start_equity is not None else Decimal(0)
+        weekly_pnl = equity - self._week_start_equity if self._week_start_equity is not None else Decimal(0)
+
+        positions = {}
+        position = self._current_position()
+        if position is not None and position.signed_qty != 0:
+            unrealized_money = self.portfolio.unrealized_pnl(self.instrument.id)
+            unrealized = unrealized_money.as_decimal() if unrealized_money is not None else Decimal(0)
+            positions[str(self.instrument.id)] = position_to_snapshot(position, unrealized_pnl=unrealized)
+
+        return AccountSnapshot(
+            equity=equity,
+            cash=cash,
+            margin_used=margin_used,
+            daily_pnl=daily_pnl,
+            weekly_pnl=weekly_pnl,
+            positions=positions,
+            timestamp=datetime.now(timezone.utc),
+        )
+
+    def _roll_pnl_windows_if_needed(self, bar: Bar) -> None:
+        bar_dt = datetime.fromtimestamp(bar.ts_event / 1e9, tz=timezone.utc)
+        trading_day = bar_dt.date()
+        iso_year, iso_week, _ = bar_dt.isocalendar()
+        trading_week = (iso_year, iso_week)
+
+        venue = self.instrument.id.venue
+        account = self.portfolio.account(venue)
+        current_equity = account.balance_total(self.instrument.quote_currency).as_decimal()
+
+        if self._current_trading_day != trading_day:
+            self._current_trading_day = trading_day
+            self._day_start_equity = current_equity
+
+        if self._current_trading_week != trading_week:
+            self._current_trading_week = trading_week
+            self._week_start_equity = current_equity
