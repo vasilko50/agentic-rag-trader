@@ -40,6 +40,7 @@ from observability.audit_log import AuditLog
 from risk.circuit_breaker import CircuitBreaker
 from risk.engine import RiskEngine
 from risk.limits import RiskLimits
+from risk.notional_limits import NotionalCapConfig, check_notional_caps, cluster_of, position_notional
 from signals.trend_following import DonchianParams, evaluate_entry, evaluate_exit
 
 
@@ -113,6 +114,12 @@ class DonchianTrendStrategy(Strategy):
             max_consecutive_losses=self.config.max_consecutive_losses,
             max_losses_in_10=self.config.max_losses_in_10,
         )
+
+        self.notional_cap_config = NotionalCapConfig(
+            gross_leverage_cap=self.config.gross_leverage_cap,
+            cluster_leverage_cap=self.config.cluster_leverage_cap,
+        )
+        self._cluster = cluster_of(self.config.order_id_tag)
 
         db_manager = DatabaseManager(db_path=self.config.audit_db_path)
         self.audit_log = AuditLog(db_manager)
@@ -237,6 +244,26 @@ class DonchianTrendStrategy(Strategy):
             self.log.warning(f"POST risk check rejected: {post_verdict.reason}")
             return
 
+        notional_rejection = self._check_notional_caps(intent, account.equity)
+        if notional_rejection is not None:
+            self.log.warning(f"Signal rejected: {notional_rejection}")
+            self.audit_log.record_fallback_event(
+                reason=notional_rejection,
+                detail=f"requested_qty={intent.requested_qty} entry_price={intent.entry_price} cluster={self._cluster}",
+                instrument_id=str(self.instrument.id),
+            )
+            return
+
+        margin_rejection = self._check_margin_utilization(account)
+        if margin_rejection is not None:
+            self.log.warning(f"Signal rejected: {margin_rejection}")
+            self.audit_log.record_fallback_event(
+                reason=margin_rejection,
+                detail=f"margin_used={account.margin_used} equity={account.equity}",
+                instrument_id=str(self.instrument.id),
+            )
+            return
+
         order_list = build_bracket_order(
             self.order_factory, self.instrument, intent,
             entry_order_type=OrderType.MARKET_IF_TOUCHED,
@@ -251,6 +278,48 @@ class DonchianTrendStrategy(Strategy):
     # ------------------------------------------------------------------
     # Nautilus state -> core types (mirrors AgenticStrategy)
     # ------------------------------------------------------------------
+
+    def _check_notional_caps(self, intent, equity: Decimal) -> Optional[str]:
+        """Portfolio-wide gross and cluster notional, from ALL open
+        positions across every strategy sharing this Trader's cache
+        (self.cache.positions_open() with no filter — the same
+        portfolio-wide convention nautilus_integration/risk_actor.py
+        already uses for positions_closed()), not just this
+        instrument's own. See risk/notional_limits.py."""
+        gross_notional = Decimal(0)
+        cluster_notional = Decimal(0)
+        for position in self.cache.positions_open():
+            notional = position_notional(position.quantity, position.avg_px_open, position.multiplier)
+            gross_notional += notional
+            root = str(position.instrument_id).split(".")[0]
+            if self._cluster is not None and cluster_of(root) == self._cluster:
+                cluster_notional += notional
+
+        new_notional = position_notional(
+            intent.requested_qty, intent.entry_price, Decimal(str(self.config.contract_multiplier))
+        )
+        return check_notional_caps(
+            existing_gross_notional=gross_notional,
+            existing_cluster_notional=cluster_notional,
+            new_position_notional=new_notional,
+            equity=equity,
+            cluster=self._cluster,
+            config=self.notional_cap_config,
+        )
+
+    def _check_margin_utilization(self, account: AccountSnapshot) -> Optional[str]:
+        """Real, broker-reported margin utilization
+        (account.margin_used / account.equity — mapped in
+        _account_snapshot() from account.balance_locked(), IB's actual
+        AccountState figure, not a proxy rate) — see
+        DonchianStrategyConfig.margin_utilization_cap for why this is a
+        separate, live-only gate from the structural notional cap."""
+        if account.equity <= 0:
+            return "REJECTED_MARGIN_UTILIZATION"
+        utilization = account.margin_used / account.equity
+        if utilization > Decimal(str(self.config.margin_utilization_cap)):
+            return "REJECTED_MARGIN_UTILIZATION"
+        return None
 
     def _current_position(self) -> Optional[Position]:
         positions = self.cache.positions_open(instrument_id=self.instrument.id, strategy_id=self.id)

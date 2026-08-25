@@ -54,6 +54,33 @@ portfolio's high-water mark is a hard, non-negotiable halt via
 functionality — this doesn't need new state-machine logic) — a real
 human has to look at what happened and manually ``.reset()`` before
 trading resumes. Not a suggestion to tune away if it fires.
+
+Multi-venue equity (added 2026-08-24, after the first live Gateway
+run): a real multi-exchange futures portfolio needs one
+``SandboxExecutionClient`` per real venue (NYMEX/COMEX/CBOT/CME — see
+runners/run_sandbox.py), which means one simulated account *per
+venue*, not one pooled account. "Portfolio drawdown" here is the sum
+of every configured venue's account equity against ONE running
+high-water mark of that sum — not per-venue drawdown, which would let
+a 26-market simultaneously-choppy scenario bleed unnoticed (no single
+venue trips its own limit while the sum does).
+
+Considered and rejected: subscribing to ``AccountState`` events
+directly (e.g. an ``on_account_state`` handler) instead of polling
+``self.portfolio.account(venue)`` per venue on each bar. Checked
+against the installed nautilus_trader (1.231.0): neither the base
+``Actor`` nor ``Strategy`` class defines an ``on_account_state`` or
+``on_position_closed`` hook — those names don't exist on this version's
+API surface (confirmed via direct introspection, not assumed from
+memory or a different version's docs). ``self.portfolio.account(venue)``
+is the same mechanic already proven elsewhere in this codebase
+(``trend_strategy.py``'s ``_account_snapshot()``), just called once per
+configured venue and summed, so this file still only depends on
+already-verified Nautilus mechanics. USD normalization: every sandbox
+venue in this system is configured with ``base_currency="USD"``
+(runners/run_sandbox.py), so summing ``balance_total(USD)`` across
+venues needs no FX conversion here — real cross-currency normalization
+is a live-only concern, deferred deliberately (not forgotten).
 """
 
 from __future__ import annotations
@@ -66,6 +93,7 @@ from nautilus_trader.common.actor import Actor
 from nautilus_trader.config import ActorConfig
 from nautilus_trader.model.data import BarType
 from nautilus_trader.model.identifiers import Venue
+from nautilus_trader.model.objects import Currency
 
 from risk.circuit_breaker import CircuitBreaker
 
@@ -77,7 +105,12 @@ class RiskActorConfig(ActorConfig, frozen=True):
     # actor subscribes to all of them purely as a heartbeat to trigger
     # its cache check; it never acts on bar content directly.
     bar_types: list[str]
-    venue: str
+
+    # One entry per real venue in the portfolio (e.g. ["NYMEX", "COMEX",
+    # "CBOT"]) — each has its own SandboxExecutionClient/account (see
+    # module docstring, "Multi-venue equity"). Portfolio equity is the
+    # sum of every venue's account, not any single one.
+    venues: list[str]
 
     circuit_breaker_state_path: str = "./data/portfolio_circuit_breaker_state.json"
     max_consecutive_losses: int = 3
@@ -107,7 +140,13 @@ class RiskActor(Actor):
         )
         self._last_ts_checked: int = 0
         self._high_water_mark: Optional[Decimal] = None
-        self._venue = Venue(config.venue)
+        self._venues = [Venue(v) for v in config.venues]
+        # `Cache` has no `.currency()` lookup in the installed
+        # nautilus_trader (1.231.0) — found by actually running this
+        # against a live Gateway (AttributeError, not caught by any
+        # earlier construction-only check). `Currency.from_str` is the
+        # standalone lookup every currency code resolves through.
+        self._currency = Currency.from_str(config.base_currency)
 
     def on_start(self) -> None:
         for bar_type_str in self.config.bar_types:
@@ -127,24 +166,30 @@ class RiskActor(Actor):
         self._last_ts_checked = new_positions[-1].ts_closed
 
         if self.circuit_breaker.should_halt():
-            self.log.critical(
+            self.log.error(
                 f"Portfolio circuit breaker triggered: {self.circuit_breaker.state.halt_reason} "
                 f"— every DonchianTrendStrategy instance sharing this state file will stop "
                 f"generating new signals on its next bar."
             )
 
     def _check_drawdown(self) -> None:
-        """Mark-to-market equity vs. its own running high-water mark —
-        the real (peak-to-trough) drawdown metric, not a naive
-        vs.-starting-capital one. Uses ``self.portfolio``, the same
-        pattern every strategy in this codebase already uses to read
-        account equity (``_account_snapshot()`` in trend_strategy.py /
-        strategy.py), not a new API surface."""
-        account = self.portfolio.account(self._venue)
-        if account is None:
-            return
-        currency = self.cache.currency(self.config.base_currency)
-        equity = account.balance_total(currency).as_decimal()
+        """Sum of every configured venue's mark-to-market equity vs. one
+        running high-water mark of that sum — the real (peak-to-trough)
+        portfolio drawdown metric, not a naive vs.-starting-capital one
+        and not a per-venue one (see module docstring, "Multi-venue
+        equity"). Uses ``self.portfolio``, the same pattern every
+        strategy in this codebase already uses to read account equity
+        (``_account_snapshot()`` in trend_strategy.py), just per venue
+        then summed — not a new API surface. A venue not yet connected
+        (account is None) contributes 0 rather than blocking the check;
+        this only under-counts equity transiently at startup, never
+        over-counts it into a false sense of safety."""
+        equity = Decimal(0)
+        for venue in self._venues:
+            account = self.portfolio.account(venue)
+            if account is None:
+                continue
+            equity += account.balance_total(self._currency).as_decimal()
 
         if self._high_water_mark is None or equity > self._high_water_mark:
             self._high_water_mark = equity
@@ -152,7 +197,7 @@ class RiskActor(Actor):
 
         drawdown_pct = float((self._high_water_mark - equity) / self._high_water_mark * 100)
         if drawdown_pct >= self.config.drawdown_limit_pct and not self.circuit_breaker.state.manual_override:
-            self.log.critical(
+            self.log.error(
                 f"Portfolio drawdown {drawdown_pct:.2f}% from high-water mark "
                 f"{self._high_water_mark} (current equity {equity}) reached the "
                 f"{self.config.drawdown_limit_pct}% hard limit — halting. "

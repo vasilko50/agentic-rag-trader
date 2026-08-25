@@ -38,6 +38,42 @@ class DonchianStrategyConfig(StrategyConfig, frozen=True):
     max_position_size_pct: float = 30.0
     contract_multiplier: float = 100.0  # MCL: 100 barrels/contract
 
+    # --- Portfolio-level notional/leverage caps (risk/notional_limits.py) ---
+    # Ex-ante, checked against ALL open positions across the whole
+    # portfolio (self.cache.positions_open(), no filter) before this
+    # strategy submits a new entry — not a per-instrument limit. See
+    # risk/notional_limits.py's module docstring for why (the
+    # 2023-10-06 diagnostic finding: 20/26 markets concurrently open,
+    # ~6.4x gross leverage, one correlated macro episode collapsing a
+    # nominally-diversified basket into one bet).
+    gross_leverage_cap: float = 4.0
+    cluster_leverage_cap: float = 2.0
+
+    # --- Real margin-utilization gate ---
+    # The notional cap above is a structural, ex-ante bound decided
+    # independent of any margin-rate estimate (see risk/notional_limits.py)
+    # — deliberately NOT re-tuned against the margin-constraint
+    # diagnostic's stressed-rate results (12%/15% proxy rates still
+    # showed 68-85% implied utilization at the worst historical point,
+    # runners/diagnose_margin_constraint.py), because those rates are
+    # themselves a static approximation of CME SPAN, which is dynamic,
+    # volatility-based, and portfolio-netted — not something worth
+    # chasing with a tighter cap tuned to one historical path (that's
+    # leverage-parameter overfitting, the same failure mode already
+    # avoided on the signal side). This gate closes that gap a
+    # different way: instead of estimating the rate, it reads the
+    # REAL, broker-reported margin utilization
+    # (account.balance_locked / account.balance_total — IB's actual
+    # AccountState, the real dynamic SPAN figure, not a proxy) and
+    # refuses a new entry above this fraction, regardless of whether
+    # the notional cap would still allow it. Inert in backtests (every
+    # catalog instrument has margin_init=margin_maint=0, so
+    # balance_locked stays 0 — see diagnose_margin_constraint.py's
+    # module docstring), by design a live-only last line of defense
+    # that automatically tightens exactly when real SPAN rises, e.g.
+    # during a 2023-10-style correlated macro episode.
+    margin_utilization_cap: float = 0.5
+
     # --- Hard risk limits (mirrors risk.limits.RiskLimits) ---
     max_daily_loss_pct: float = 2.0
     max_weekly_loss_pct: float = 5.0

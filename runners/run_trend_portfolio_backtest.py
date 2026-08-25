@@ -73,6 +73,21 @@ def parse_args() -> argparse.Namespace:
         "signals/trend_following.py), not here — a FillModel-based attempt "
         "(OneTickSlippageFillModel) was found to behave unrealistically on daily bars.",
     )
+    parser.add_argument(
+        "--gross-leverage-cap", type=float, default=4.0,
+        help="Portfolio-wide gross notional cap, as a multiple of equity — see risk/notional_limits.py. "
+        "Default derived from runners/diagnose_margin_constraint.py's worst historical point (~6.4x observed).",
+    )
+    parser.add_argument(
+        "--cluster-leverage-cap", type=float, default=2.0,
+        help="Per-cluster notional cap, as a multiple of equity — see risk/notional_limits.py.",
+    )
+    parser.add_argument(
+        "--margin-utilization-cap", type=float, default=0.5,
+        help="Real margin_used/equity gate — inert in backtests (margin_init=0 on every "
+        "catalog instrument), a live-only last line of defense. See "
+        "nautilus_integration/trend_config.py.",
+    )
     return parser.parse_args()
 
 
@@ -138,6 +153,9 @@ def main() -> int:
             order_id_tag=symbol_root,
             audit_db_path=f"{args.audit_db_dir}/{args.run_tag}_{symbol_root}.db",
             circuit_breaker_state_path=f"{args.circuit_breaker_dir}/{args.run_tag}_{symbol_root}.json",
+            gross_leverage_cap=args.gross_leverage_cap,
+            cluster_leverage_cap=args.cluster_leverage_cap,
+            margin_utilization_cap=args.margin_utilization_cap,
         )
         strategy = DonchianTrendStrategy(config=strategy_config)
         engine.add_strategy(strategy)
