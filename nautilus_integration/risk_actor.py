@@ -138,7 +138,16 @@ class RiskActor(Actor):
             max_consecutive_losses=config.max_consecutive_losses,
             max_losses_in_10=config.max_losses_in_10,
         )
-        self._last_ts_checked: int = 0
+        # A set of already-processed PositionIds, not a max-timestamp
+        # watermark: several positions can share the exact same
+        # ts_closed on a daily-bar system (multiple markets closing on
+        # the same bar), and a strict `ts_closed > last_checked`
+        # watermark can permanently skip one of them if it becomes
+        # visible in cache one on_bar call later than its same-
+        # timestamp sibling — found via review, not a live crash, but
+        # the same class of "looks fine in isolation" bug as the two
+        # below.
+        self._processed_position_ids: set[str] = set()
         self._high_water_mark: Optional[Decimal] = None
         self._venues = [Venue(v) for v in config.venues]
         # `Cache` has no `.currency()` lookup in the installed
@@ -155,15 +164,17 @@ class RiskActor(Actor):
     def on_bar(self, bar) -> None:  # noqa: ANN001 — Bar type, kept loose to avoid an unused import
         self._check_drawdown()
 
-        all_closed = sorted(self.cache.positions_closed(), key=lambda p: p.ts_closed)
-        new_positions = [p for p in all_closed if p.ts_closed > self._last_ts_checked]
+        new_positions = [
+            p for p in self.cache.positions_closed()
+            if str(p.id) not in self._processed_position_ids
+        ]
         if not new_positions:
             return
 
-        for position in new_positions:
+        for position in sorted(new_positions, key=lambda p: p.ts_closed):
             pnl = float(position.realized_pnl) if position.realized_pnl else 0.0
             self.circuit_breaker.record_trade(pnl)
-        self._last_ts_checked = new_positions[-1].ts_closed
+            self._processed_position_ids.add(str(position.id))
 
         if self.circuit_breaker.should_halt():
             self.log.error(
@@ -180,19 +191,30 @@ class RiskActor(Actor):
         equity"). Uses ``self.portfolio``, the same pattern every
         strategy in this codebase already uses to read account equity
         (``_account_snapshot()`` in trend_strategy.py), just per venue
-        then summed — not a new API surface. A venue not yet connected
-        (account is None) contributes 0 rather than blocking the check;
-        this only under-counts equity transiently at startup, never
-        over-counts it into a false sense of safety."""
+        then summed — not a new API surface.
+
+        If ANY configured venue's account isn't available, the check is
+        skipped entirely rather than summing the venues that ARE
+        available. An earlier version treated a missing venue as
+        contributing 0, reasoning that under-counting equity could only
+        be conservative — backwards once the high-water mark is already
+        set from a full reading: a transient disconnect on one venue
+        would make total equity look like it dropped by that venue's
+        full balance, potentially breaching the drawdown limit and
+        triggering ``set_manual_override()`` — a one-way latch requiring
+        a human ``.reset()`` — from a network blip, not a real loss."""
         equity = Decimal(0)
         for venue in self._venues:
             account = self.portfolio.account(venue)
             if account is None:
-                continue
+                return
             equity += account.balance_total(self._currency).as_decimal()
 
         if self._high_water_mark is None or equity > self._high_water_mark:
             self._high_water_mark = equity
+            return
+
+        if self._high_water_mark <= 0:
             return
 
         drawdown_pct = float((self._high_water_mark - equity) / self._high_water_mark * 100)
