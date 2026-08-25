@@ -202,6 +202,9 @@ class CircuitBreaker:
                 dt for dt in self.state.order_rejections
                 if dt > one_hour_ago
             ]
+            # Keep state consistent with what was just checked, so
+            # get_status() doesn't report stale (expired) rejections.
+            self.state.order_rejections = recent_rejections
 
             # Heuristic: >10 rejections/hour is bad. In production this
             # should be a rate (rejections / total orders), not a raw
@@ -217,6 +220,14 @@ class CircuitBreaker:
                     self._save_state()
                 return True
 
+        # Filter to the configured window first — without this, stale
+        # disconnects recorded hours ago (and never re-filtered because
+        # record_disconnect() hasn't run since) could cause a false halt.
+        window_start = datetime.utcnow() - timedelta(minutes=self.disconnect_window_minutes)
+        self.state.disconnects = [
+            dt for dt in self.state.disconnects
+            if dt > window_start
+        ]
         if len(self.state.disconnects) >= self.max_disconnects:
             if not self.state.is_halted:
                 self.state.is_halted = True
@@ -235,6 +246,13 @@ class CircuitBreaker:
         self.state.halt_timestamp = None
         self.state.manual_override = False
         self.state.consecutive_losses = 0
+        # Clear every trip condition, not just consecutive losses —
+        # otherwise a halt caused by disconnects, rejections or
+        # "N losses in last 10 trades" re-trips on the very next
+        # should_halt() call, making the manual reset a no-op.
+        self.state.recent_trades = []
+        self.state.order_rejections = []
+        self.state.disconnects = []
         logger.info("Circuit breaker reset")
         self._save_state()
 

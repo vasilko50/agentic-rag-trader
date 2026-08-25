@@ -47,7 +47,11 @@ strategy:
     "QQQ",    # NASDAQ 100 ETF
     "IWM",    # Russell 2000 ETF
     "TSLA",   # Tesla - liquid but more trend-prone; ATR sizing + playbook's 50% size cut apply
-    "NVDA",   # NVIDIA
+    "NVDA",   # NVIDIA — NOTE: excluded by default from the validation
+              # runners (run_validation_suite.py, run_is_oos_validation.py)
+              # because its raw historical data has a known unadjusted
+              # 10:1 split (2024-06-10); listed here for live/paper trading,
+              # but NOT covered by the default validation results.
     "AMD"     # AMD
   ]
   timeframe: "5min"

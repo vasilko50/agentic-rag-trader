@@ -194,13 +194,11 @@ def evaluate_entry(
             take_profit=take_profit,
             requested_qty=qty,
             confidence=0.6,
-            reason=f"Donchian breakout SHORT: low {low} broke {params.exit_period}-bar lower {entry_lower_prev}",
+            reason=f"Donchian breakout SHORT: low {low} broke {params.entry_period}-bar lower {entry_lower_prev}",
             **common,
         ), None
 
     return None, None
-
-    return None
 
 
 def evaluate_exit(features: Mapping[str, Any], position_side: Side) -> bool:

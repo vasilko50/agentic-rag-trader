@@ -72,14 +72,20 @@ class AuditLog:
             timestamp=timestamp or datetime.utcnow(),
             instrument_id=intent.instrument_id,
             strategy_id=intent.strategy_id,
-            playbook_doc_ids=json.dumps([r.get("source") for r in playbook_rules]),
+            playbook_doc_ids=json.dumps(
+                [r["source"] for r in playbook_rules if r.get("source")]
+            ),
             playbook_versions=json.dumps(sorted({
                 str(r.get("playbook_version"))
                 for r in playbook_rules
                 if r.get("playbook_version")
             })),
             similar_trade_ids=json.dumps(
-                [r.get("metadata", {}).get("id") for r in similar_trades]
+                [
+                    r["metadata"]["id"]
+                    for r in similar_trades
+                    if r.get("metadata", {}).get("id")
+                ]
             ),
             market_regime=context.get("market_regime"),
             context_summary=context.get("summary"),

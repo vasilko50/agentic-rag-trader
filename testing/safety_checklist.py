@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from orchestrator.config import Config
 from database.db_manager import DatabaseManager
-from risk_engine.circuit_breaker import CircuitBreaker
+from risk.circuit_breaker import CircuitBreaker
 
 
 class SafetyChecklist:
@@ -160,7 +160,7 @@ class SafetyChecklist:
     def check_fallback_engine(self) -> Dict[str, Any]:
         """Check fallback rule engine."""
         try:
-            from agentic_rag.fallback_rule_engine import FallbackRuleEngine
+            from agentic.fallback import FallbackRuleEngine
             engine = FallbackRuleEngine()
             
             return {

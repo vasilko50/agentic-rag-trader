@@ -346,6 +346,11 @@ class RAGStore:
 
         for result in keyword_results:
             doc_id = result.get("id")
+            if not doc_id:
+                # Same rule as the semantic loop above: without an id the
+                # result can't be deduplicated, and keying on None would
+                # let multiple such results silently overwrite each other.
+                continue
             if doc_id in result_map:
                 result_map[doc_id]["combined_score"] += result["relevance"] * 0.3
             else:

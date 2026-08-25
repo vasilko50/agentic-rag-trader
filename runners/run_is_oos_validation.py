@@ -90,6 +90,8 @@ def format_rows(rows: list[dict]) -> str:
 
 def parse_args() -> argparse.Namespace:
     config = Config.load_from_file()
+    # NVDA excluded for the same reason as run_validation_suite.py: its raw
+    # historical data has a known unadjusted 10:1 split (2024-06-10).
     default_symbols = [s for s in config.strategy.symbols if s != "NVDA"]
 
     parser = argparse.ArgumentParser(description="In-sample/out-of-sample validation")

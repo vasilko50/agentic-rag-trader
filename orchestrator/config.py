@@ -99,6 +99,46 @@ class LoggingConfig(BaseModel):
     directory: str = "./logs"
 
 
+class EmailAlertsConfig(BaseModel):
+    """Email alert configuration."""
+    enabled: bool = False
+    smtp_server: str = "smtp.gmail.com"
+    smtp_port: int = 587
+    recipients: list[str] = Field(default_factory=list)
+
+
+class AlertThresholdsConfig(BaseModel):
+    """Alert threshold configuration."""
+    daily_loss_pct: float = 1.5
+    circuit_breaker: bool = True
+    llm_failure_rate: float = 0.2
+
+
+class MonitoringConfig(BaseModel):
+    """Monitoring configuration.
+
+    Previously present in config.yaml but not modeled here, so pydantic
+    silently dropped the whole section (BaseModel's default
+    `extra="ignore"`) — the YAML values had no effect at all.
+    """
+    dashboard_port: int = 8501
+    enable_email_reports: bool = False
+    email_alerts: EmailAlertsConfig = Field(default_factory=EmailAlertsConfig)
+    alert_thresholds: AlertThresholdsConfig = Field(default_factory=AlertThresholdsConfig)
+
+
+class PerformanceConfig(BaseModel):
+    """Performance/caching configuration.
+
+    Previously present in config.yaml but not modeled here (silently
+    dropped, same as MonitoringConfig above).
+    """
+    market_data_cache_seconds: int = 5
+    agent_cache_seconds: int = 300
+    max_concurrent_orders: int = 3
+    order_timeout_seconds: int = 30
+
+
 class BacktestingConfig(BaseModel):
     """Backtesting / data catalog configuration.
 
@@ -124,6 +164,8 @@ class Config(BaseModel):
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     backtesting: BacktestingConfig = Field(default_factory=BacktestingConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
+    monitoring: MonitoringConfig = Field(default_factory=MonitoringConfig)
+    performance: PerformanceConfig = Field(default_factory=PerformanceConfig)
 
     @classmethod
     def load_from_file(cls, config_path: Optional[Path] = None) -> "Config":

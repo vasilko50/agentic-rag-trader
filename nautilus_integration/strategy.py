@@ -215,6 +215,8 @@ class AgenticStrategy(Strategy):
             return
 
         account = self._account_snapshot()
+        if account is None:
+            return
         position = self._current_position()
         current_qty = Decimal(str(position.signed_qty)) if position else Decimal(0)
 
@@ -335,9 +337,12 @@ class AgenticStrategy(Strategy):
         positions = self.cache.positions_open(instrument_id=self.instrument.id, strategy_id=self.id)
         return positions[0] if positions else None
 
-    def _account_snapshot(self) -> AccountSnapshot:
+    def _account_snapshot(self) -> Optional[AccountSnapshot]:
         venue = self.instrument.id.venue
         account = self.portfolio.account(venue)
+        if account is None:
+            self.log.warning(f"No account registered for venue {venue} yet — skipping this bar")
+            return None
         currency = self.instrument.quote_currency
 
         equity = account.balance_total(currency).as_decimal()
@@ -372,6 +377,8 @@ class AgenticStrategy(Strategy):
 
         venue = self.instrument.id.venue
         account = self.portfolio.account(venue)
+        if account is None:
+            return
         current_equity = account.balance_total(self.instrument.quote_currency).as_decimal()
 
         if self._current_trading_day != trading_day:

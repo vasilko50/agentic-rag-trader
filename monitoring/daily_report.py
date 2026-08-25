@@ -11,8 +11,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from database.db_manager import DatabaseManager
-from database.schema import Trade, AgentDecision, AccountSnapshot
-from agentic_rag.self_monitor import AgentSelfMonitor
+from database.schema import AgentDecisionRecord
+from agentic.monitor import AgentSelfMonitor
 from orchestrator.config import Config
 from loguru import logger
 
@@ -30,7 +30,7 @@ class DailyReportGenerator:
         """
         self.db_manager = db_manager
         self.config = config
-        self.self_monitor = AgentSelfMonitor(db_manager)
+        self.self_monitor = AgentSelfMonitor()
     
     def generate_report(self, date: Optional[datetime] = None) -> str:
         """
@@ -62,40 +62,23 @@ class DailyReportGenerator:
         return report
     
     def _load_trades(self, start_date: datetime, end_date: datetime) -> list:
-        """Load trades for date range."""
-        try:
-            from sqlalchemy import and_
-            
-            with self.db_manager.get_session() as session:
-                trades = session.query(Trade).filter(
-                    and_(
-                        Trade.timestamp >= start_date,
-                        Trade.timestamp < end_date
-                    )
-                ).order_by(Trade.timestamp).all()
-                
-                return trades
-        except Exception as e:
-            logger.error(f"Error loading trades: {e}")
-            return []
+        """Load trades for date range.
+
+        Trade persistence moved to Nautilus's own Cache/
+        ParquetDataCatalog (see database/schema.py docstring) — there is
+        no ``trades`` table in the audit-trail SQL schema anymore, so
+        the trade sections of the report render their "no data" states.
+        """
+        return []
     
     def _load_snapshots(self, start_date: datetime, end_date: datetime) -> list:
-        """Load account snapshots for date range."""
-        try:
-            from sqlalchemy import and_
-            
-            with self.db_manager.get_session() as session:
-                snapshots = session.query(AccountSnapshot).filter(
-                    and_(
-                        AccountSnapshot.timestamp >= start_date,
-                        AccountSnapshot.timestamp < end_date
-                    )
-                ).order_by(AccountSnapshot.timestamp).all()
-                
-                return snapshots
-        except Exception as e:
-            logger.error(f"Error loading snapshots: {e}")
-            return []
+        """Load account snapshots for date range.
+
+        Account/position persistence moved to Nautilus's own Cache (see
+        database/schema.py docstring) — there is no ``account_snapshots``
+        table in the audit-trail SQL schema anymore.
+        """
+        return []
     
     def _load_decisions(self, start_date: datetime, end_date: datetime) -> list:
         """Load agent decisions for date range."""
@@ -103,12 +86,12 @@ class DailyReportGenerator:
             from sqlalchemy import and_
             
             with self.db_manager.get_session() as session:
-                decisions = session.query(AgentDecision).filter(
+                decisions = session.query(AgentDecisionRecord).filter(
                     and_(
-                        AgentDecision.timestamp >= start_date,
-                        AgentDecision.timestamp < end_date
+                        AgentDecisionRecord.timestamp >= start_date,
+                        AgentDecisionRecord.timestamp < end_date
                     )
-                ).order_by(AgentDecision.timestamp).all()
+                ).order_by(AgentDecisionRecord.timestamp).all()
                 
                 return decisions
         except Exception as e:
@@ -241,16 +224,18 @@ class DailyReportGenerator:
             
             for trade in trades:
                 pnl_str = f"${trade.pnl:+,.2f}" if trade.pnl else "N/A"
+                exit_str = f"${trade.exit_price:.2f}" if trade.exit_price else "N/A"
+                confidence_str = f"{trade.agent_confidence:.2f}" if trade.agent_confidence else "N/A"
                 report_lines.extend([
                     f"### {trade.symbol} {trade.direction} - {trade.timestamp.strftime('%H:%M:%S')}",
                     "",
                     f"- **Entry**: ${trade.entry_price:.2f}",
-                    f"- **Exit**: ${trade.exit_price:.2f if trade.exit_price else 'N/A'}",
+                    f"- **Exit**: {exit_str}",
                     f"- **Size**: {trade.size}",
                     f"- **P&L**: {pnl_str}",
                     f"- **Strategy**: {trade.strategy_name}",
                     f"- **Agent Status**: {trade.agent_status}",
-                    f"- **Agent Confidence**: {trade.agent_confidence:.2f if trade.agent_confidence else 'N/A'}",
+                    f"- **Agent Confidence**: {confidence_str}",
                     ""
                 ])
         

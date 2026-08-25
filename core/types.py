@@ -168,4 +168,9 @@ class AgentVerdict(BaseModel):
             raise ValueError("APPROVE requires size_multiplier == 1.0")
         if self.status is AgentStatus.REJECT and self.size_multiplier != 0.0:
             raise ValueError("REJECT requires size_multiplier == 0.0")
+        if self.status is AgentStatus.DOWNGRADE and not 0.0 < self.size_multiplier < 1.0:
+            raise ValueError(
+                "DOWNGRADE requires 0.0 < size_multiplier < 1.0 "
+                "(0.0 is a REJECT, 1.0 is an APPROVE)"
+            )
         return self

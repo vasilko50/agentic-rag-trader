@@ -99,9 +99,6 @@ class RegimeDetector:
             if len(closes) >= 2 and closes[0] and closes[0] > 0:
                 trend = (closes[-1] - closes[0]) / closes[0] * 100
 
-        if trend is None:
-            trend = 0
-
         if vix > 30:
             regime = MarketRegime.RANGE_BOUND_HIGH_VOL
             reasoning = f"High volatility (VIX={vix:.1f})"

@@ -129,14 +129,6 @@ class DonchianTrendStrategy(Strategy):
     def on_stop(self) -> None:
         self.unsubscribe_bars(self.config.bar_type)
 
-    def on_position_closed(self, position: Position) -> None:
-        if position.instrument_id != self.instrument.id:
-            return
-        pnl = float(position.realized_pnl) if position.realized_pnl else 0.0
-        self.circuit_breaker.record_trade(pnl)
-        if self.circuit_breaker.should_halt():
-            self.log.warning(f"Circuit breaker triggered: {self.circuit_breaker.state.halt_reason}")
-
     # ------------------------------------------------------------------
     # Decision pipeline
     # ------------------------------------------------------------------
@@ -183,6 +175,8 @@ class DonchianTrendStrategy(Strategy):
         exit_lower_prev: Optional[float],
     ) -> None:
         account = self._account_snapshot()
+        if account is None:
+            return
         position = self._current_position()
         bar_time = datetime.fromtimestamp(bar.ts_event / 1e9, tz=timezone.utc)
 
@@ -244,7 +238,7 @@ class DonchianTrendStrategy(Strategy):
             self.log.warning(f"POST risk check rejected: {post_verdict.reason}")
             return
 
-        notional_rejection = self._check_notional_caps(intent, account.equity)
+        notional_rejection = self._check_notional_caps(intent, self._portfolio_equity())
         if notional_rejection is not None:
             self.log.warning(f"Signal rejected: {notional_rejection}")
             self.audit_log.record_fallback_event(
@@ -279,24 +273,71 @@ class DonchianTrendStrategy(Strategy):
     # Nautilus state -> core types (mirrors AgenticStrategy)
     # ------------------------------------------------------------------
 
+    def _portfolio_equity(self) -> Decimal:
+        """Sum of every account's equity in the cache, not just this
+        instrument's own venue. Needed because the notional cap's
+        numerator (self.cache.positions_open(), no filter) is already
+        portfolio-wide across every venue — comparing that against a
+        single venue's equity would make the cap far tighter than
+        intended whenever venues are split (e.g. the sandbox's one
+        SandboxExecutionClient per real exchange): with N roughly-equal
+        venues, a 4x gross_leverage_cap would effectively bind at
+        ~4/N x. self.cache.accounts() enumerates every registered
+        account regardless of venue (found by inspecting the installed
+        nautilus_trader — the same class of check that caught
+        Cache.currency() not existing)."""
+        total = Decimal(0)
+        for account in self.cache.accounts():
+            currency = account.base_currency or self.instrument.quote_currency
+            balance = account.balance_total(currency)
+            if balance is None:
+                # Multi-currency account with no balance in this
+                # instrument's quote currency — balance_total() returns
+                # None there, and .as_decimal() on it would crash.
+                self.log.warning(
+                    f"Account {account.id} has no {currency} balance — excluded from portfolio equity"
+                )
+                continue
+            total += balance.as_decimal()
+        return total
+
     def _check_notional_caps(self, intent, equity: Decimal) -> Optional[str]:
         """Portfolio-wide gross and cluster notional, from ALL open
         positions across every strategy sharing this Trader's cache
         (self.cache.positions_open() with no filter — the same
         portfolio-wide convention nautilus_integration/risk_actor.py
         already uses for positions_closed()), not just this
-        instrument's own. See risk/notional_limits.py."""
+        instrument's own — ``equity`` must be portfolio-wide too (see
+        ``_portfolio_equity()``), not one venue's account. See
+        risk/notional_limits.py."""
         gross_notional = Decimal(0)
         cluster_notional = Decimal(0)
         for position in self.cache.positions_open():
             notional = position_notional(position.quantity, position.avg_px_open, position.multiplier)
             gross_notional += notional
-            root = str(position.instrument_id).split(".")[0]
-            if self._cluster is not None and cluster_of(root) == self._cluster:
+            # Cluster from the position's order_id_tag (encoded as the
+            # suffix of strategy_id, e.g. "DonchianTrendStrategy-6E" ->
+            # "6E"), NOT from position.instrument_id's own symbol: for
+            # the 6 currency futures, IB's real contract.symbol ("EUR"
+            # etc) differs from our canonical root ("6E", the only key
+            # CLUSTERS actually uses) — deriving cluster from the traded
+            # instrument's symbol would silently return None for every
+            # position in those 6 markets, permanently exempting them
+            # from the cluster cap.
+            root = str(position.strategy_id).rsplit("-", 1)[-1]
+            position_cluster = cluster_of(root)
+            if position_cluster is None:
+                self.log.warning(f"Position {position.id} (root={root}) has no known cluster — excluded from cluster cap accounting")
+            elif self._cluster is not None and position_cluster == self._cluster:
                 cluster_notional += notional
 
+        # Use the instrument's own multiplier — the same source
+        # position.multiplier reflects once the position is open — so a
+        # config.contract_multiplier that drifts from the instrument
+        # can't make the pre-trade cap disagree with post-trade
+        # accounting above.
         new_notional = position_notional(
-            intent.requested_qty, intent.entry_price, Decimal(str(self.config.contract_multiplier))
+            intent.requested_qty, intent.entry_price, Decimal(str(self.instrument.multiplier))
         )
         return check_notional_caps(
             existing_gross_notional=gross_notional,
@@ -310,10 +351,11 @@ class DonchianTrendStrategy(Strategy):
     def _check_margin_utilization(self, account: AccountSnapshot) -> Optional[str]:
         """Real, broker-reported margin utilization
         (account.margin_used / account.equity — mapped in
-        _account_snapshot() from account.balance_locked(), IB's actual
-        AccountState figure, not a proxy rate) — see
+        _account_snapshot() from account.balance_locked()) — see
         DonchianStrategyConfig.margin_utilization_cap for why this is a
-        separate, live-only gate from the structural notional cap."""
+        separate gate from the structural notional cap, AND for why
+        it's inert through backtest AND sandbox both, only becoming
+        live/functional with the real IB execution client (Phase 5)."""
         if account.equity <= 0:
             return "REJECTED_MARGIN_UTILIZATION"
         utilization = account.margin_used / account.equity
@@ -325,9 +367,12 @@ class DonchianTrendStrategy(Strategy):
         positions = self.cache.positions_open(instrument_id=self.instrument.id, strategy_id=self.id)
         return positions[0] if positions else None
 
-    def _account_snapshot(self) -> AccountSnapshot:
+    def _account_snapshot(self) -> Optional[AccountSnapshot]:
         venue = self.instrument.id.venue
         account = self.portfolio.account(venue)
+        if account is None:
+            self.log.warning(f"No account registered for venue {venue} yet — skipping this bar")
+            return None
         currency = self.instrument.quote_currency
 
         equity = account.balance_total(currency).as_decimal()
@@ -362,6 +407,8 @@ class DonchianTrendStrategy(Strategy):
 
         venue = self.instrument.id.venue
         account = self.portfolio.account(venue)
+        if account is None:
+            return
         current_equity = account.balance_total(self.instrument.quote_currency).as_decimal()
 
         if self._current_trading_day != trading_day:

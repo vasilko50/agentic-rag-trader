@@ -13,9 +13,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from database.db_manager import DatabaseManager
-from database.schema import Trade, AgentDecision, AccountSnapshot
+from database.schema import AgentDecisionRecord
 from orchestrator.config import Config
-from agentic_rag.self_monitor import AgentSelfMonitor
 
 
 def _ensure_timezone_aware(timestamp):
@@ -50,81 +49,26 @@ def _normalize_timestamp_column(df: pd.DataFrame, column: str = "timestamp") -> 
 
 @st.cache_data(ttl=3, show_spinner=False, hash_funcs={DatabaseManager: id})
 def load_trades(_db_manager: DatabaseManager, days: int = 1) -> pd.DataFrame:
-    """Load recent trades from database."""
-    try:
-        from datetime import datetime, timedelta, timezone
-        
-        with _db_manager.get_session() as session:
-            start_date = datetime.now(timezone.utc) - timedelta(days=days)
-            trades = session.query(Trade).filter(
-                Trade.timestamp >= start_date
-            ).order_by(Trade.timestamp.desc()).all()
-            
-            if not trades:
-                return pd.DataFrame()
-            
-            data = []
-            for trade in trades:
-                timestamp = _ensure_timezone_aware(trade.timestamp)
-                
-                data.append({
-                    "timestamp": timestamp,
-                    "symbol": trade.symbol,
-                    "direction": trade.direction,
-                    "entry_price": trade.entry_price,
-                    "exit_price": trade.exit_price,
-                    "size": trade.size,
-                    "pnl": trade.pnl or 0,
-                    "strategy": trade.strategy_name,
-                    "agent_status": trade.agent_status,
-                    "agent_confidence": trade.agent_confidence or 0,
-                    "risk_reward_ratio": trade.risk_reward_ratio or 0
-                })
-            
-            df = pd.DataFrame(data)
-            df = _normalize_timestamp_column(df)
-            
-            return df
-    except Exception as e:
-        st.error(f"Error loading trades: {e}")
-        return pd.DataFrame()
+    """Load recent trades.
+
+    Trade persistence moved to Nautilus's own Cache/ParquetDataCatalog
+    (see database/schema.py docstring) — there is no ``trades`` table in
+    the audit-trail SQL schema anymore, so this returns an empty frame
+    and the dashboard's trade panels show their "no data" states.
+    """
+    return pd.DataFrame()
 
 
 @st.cache_data(ttl=3, show_spinner=False, hash_funcs={DatabaseManager: id})
 def load_account_snapshots(_db_manager: DatabaseManager, hours: int = 24) -> pd.DataFrame:
-    """Load account snapshots."""
-    try:
-        from datetime import datetime, timedelta, timezone
-        
-        with _db_manager.get_session() as session:
-            start_time = datetime.now(timezone.utc) - timedelta(hours=hours)
-            snapshots = session.query(AccountSnapshot).filter(
-                AccountSnapshot.timestamp >= start_time
-            ).order_by(AccountSnapshot.timestamp).all()
-            
-            if not snapshots:
-                return pd.DataFrame()
-            
-            data = []
-            for snapshot in snapshots:
-                timestamp = _ensure_timezone_aware(snapshot.timestamp)
-                
-                data.append({
-                    "timestamp": timestamp,
-                    "equity": snapshot.equity,
-                    "cash": snapshot.cash,
-                    "margin_used": snapshot.margin_used,
-                    "daily_pnl": snapshot.daily_pnl,
-                    "open_positions": snapshot.open_positions
-                })
-            
-            df = pd.DataFrame(data)
-            df = _normalize_timestamp_column(df)
-            
-            return df
-    except Exception as e:
-        st.error(f"Error loading snapshots: {e}")
-        return pd.DataFrame()
+    """Load account snapshots.
+
+    Account/position persistence moved to Nautilus's own Cache (see
+    database/schema.py docstring) — there is no ``account_snapshots``
+    table in the audit-trail SQL schema anymore, so this returns an
+    empty frame and the dashboard's equity panels show "no data".
+    """
+    return pd.DataFrame()
 
 
 @st.cache_data(ttl=3, show_spinner=False, hash_funcs={DatabaseManager: id})
@@ -135,9 +79,9 @@ def load_agent_decisions(_db_manager: DatabaseManager, days: int = 1) -> pd.Data
         
         with _db_manager.get_session() as session:
             start_date = datetime.now(timezone.utc) - timedelta(days=days)
-            decisions = session.query(AgentDecision).filter(
-                AgentDecision.timestamp >= start_date
-            ).order_by(AgentDecision.timestamp.desc()).all()
+            decisions = session.query(AgentDecisionRecord).filter(
+                AgentDecisionRecord.timestamp >= start_date
+            ).order_by(AgentDecisionRecord.timestamp.desc()).all()
             
             if not decisions:
                 return pd.DataFrame()
@@ -150,7 +94,7 @@ def load_agent_decisions(_db_manager: DatabaseManager, days: int = 1) -> pd.Data
                     "timestamp": timestamp,
                     "status": decision.status,
                     "reasoning": decision.reasoning[:200] if decision.reasoning else "",  # Increased from 100 to 200
-                    "llm_model": decision.llm_model,
+                    "llm_model": decision.model_name,
                     "tokens_used": decision.tokens_used or 0,
                     "latency_ms": decision.latency_ms or 0
                 })
