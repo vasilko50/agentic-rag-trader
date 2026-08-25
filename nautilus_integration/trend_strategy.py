@@ -20,7 +20,7 @@ for next time.
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 from typing import Optional
 
@@ -32,8 +32,9 @@ from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.model.position import Position
 from nautilus_trader.trading.strategy import Strategy
 
-from core.enums import Side
-from core.types import AccountSnapshot
+from agentic.fallback import FallbackRuleEngine
+from core.enums import AgentStatus, Side
+from core.types import AccountSnapshot, TradeIntent
 from database.db_manager import DatabaseManager
 from nautilus_integration.adapters import build_bracket_order, position_to_snapshot
 from nautilus_integration.trend_config import DonchianStrategyConfig
@@ -60,6 +61,7 @@ class DonchianTrendStrategy(Strategy):
         self.risk_engine: Optional[RiskEngine] = None
         self.circuit_breaker: Optional[CircuitBreaker] = None
         self.audit_log: Optional[AuditLog] = None
+        self.fallback_engine: Optional[FallbackRuleEngine] = None
 
         self._day_start_equity: Optional[Decimal] = None
         self._current_trading_day: Optional[date] = None
@@ -124,6 +126,11 @@ class DonchianTrendStrategy(Strategy):
 
         db_manager = DatabaseManager(db_path=self.config.audit_db_path)
         self.audit_log = AuditLog(db_manager)
+
+        if self.config.fallback_engine_enabled:
+            # Phase 5 stage 2 — see DonchianStrategyConfig.fallback_engine_enabled.
+            self.fallback_engine = FallbackRuleEngine()
+            self.log.info("Fallback rule engine ENABLED (Phase 5 stage 2): its verdicts are enforced")
 
         self.subscribe_bars(self.config.bar_type)
 
@@ -233,6 +240,11 @@ class DonchianTrendStrategy(Strategy):
             return
         intent = intent.with_qty(pre_verdict.approved_qty)
 
+        if self.fallback_engine is not None:
+            intent = self._run_fallback_review(intent, account)
+            if intent is None:
+                return
+
         post_verdict = self.risk_engine.check(intent, account, current_time=bar_time)
         self.audit_log.record_risk_verdict(intent, post_verdict, stage="POST")
         if not post_verdict.approved:
@@ -269,6 +281,43 @@ class DonchianTrendStrategy(Strategy):
             f"{intent.instrument_id} @ {intent.entry_price} "
             f"(SL {intent.stop_loss}, backstop TP {intent.take_profit})"
         )
+
+    def _run_fallback_review(
+        self, intent: TradeIntent, account: AccountSnapshot
+    ) -> Optional[TradeIntent]:
+        """Phase 5 stage 2: run the deterministic fallback rule engine on
+        an intent that already passed the PRE risk check, and ENFORCE its
+        verdict (unlike AgenticStrategy's REVIEW_ONLY mode — stage 2 is
+        exactly "fallback rule engine ON", per the migration plan). No
+        market_state feed here (no VIX subscription on this runner), so
+        the engine's VIX gate stays at its neutral default; the PnL,
+        position-count and duplicate-position rules are all live."""
+        context = {
+            "daily_pnl": float(account.daily_pnl),
+            "weekly_pnl": float(account.weekly_pnl),
+            "account_equity": float(account.equity),
+            "current_positions": {
+                iid: {"qty": float(p.qty), "avg_price": float(p.avg_price)}
+                for iid, p in account.positions.items()
+            },
+            "market_regime": "unknown",
+        }
+        verdict = self.fallback_engine.decide(intent, context, market_state=None)
+        self.audit_log.record_agent_decision(intent, verdict)
+
+        if verdict.status == AgentStatus.REJECT:
+            self.log.warning(f"Fallback rule engine REJECT: {verdict.reasoning}")
+            return None
+        if verdict.status == AgentStatus.DOWNGRADE:
+            new_qty = (intent.requested_qty * Decimal(str(verdict.size_multiplier))).quantize(
+                Decimal("1"), rounding=ROUND_DOWN
+            )
+            new_qty = max(Decimal(1), new_qty)
+            self.log.warning(
+                f"Fallback rule engine DOWNGRADE: {intent.requested_qty} -> {new_qty} ({verdict.reasoning})"
+            )
+            return intent.with_qty(new_qty)
+        return intent
 
     # ------------------------------------------------------------------
     # Nautilus state -> core types (mirrors AgenticStrategy)

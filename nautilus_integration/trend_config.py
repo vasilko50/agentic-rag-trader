@@ -104,6 +104,16 @@ class DonchianStrategyConfig(StrategyConfig, frozen=True):
     # cannot exercise this specific gate.
     margin_utilization_cap: float = 0.5
 
+    # --- Phase 5 stage 2: fallback rule engine ---
+    # When True, every entry intent that already passed the PRE risk
+    # check also runs through agentic.fallback.FallbackRuleEngine (the
+    # same deterministic playbook rules AgenticStrategy falls back to
+    # when the LLM is unavailable). Its verdict is ENFORCED: REJECT
+    # drops the trade, DOWNGRADE halves the size. No LLM, no RAG — that
+    # is stages 3-5. Default False so backtests/sandbox (stage 1
+    # semantics) are unchanged.
+    fallback_engine_enabled: bool = False
+
     # --- Hard risk limits (mirrors risk.limits.RiskLimits) ---
     max_daily_loss_pct: float = 2.0
     max_weekly_loss_pct: float = 5.0

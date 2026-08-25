@@ -32,11 +32,12 @@ Phase 5 rollout stages (migration plan §Fázis 5) — each stage needs
   4. agent active, DOWNGRADE enabled
   5. agent active, REJECT enabled
 
---stage only accepts 1 for now: stages 2-5 require the agentic review
-pipeline (agentic/reviewer.py + fallback + RAG), which is wired into
-``AgenticStrategy`` (mean reversion) but NOT yet into
-``DonchianTrendStrategy`` — wiring it in is the work item that gates
-stage 2, and this runner refuses to pretend otherwise.
+--stage accepts 1 and 2. Stage 2 turns on the deterministic fallback
+rule engine (agentic/fallback.py) inside ``DonchianTrendStrategy`` —
+see DonchianStrategyConfig.fallback_engine_enabled. Stages 3-5 require
+the LLM reviewer pipeline (agentic/reviewer.py + RAG), which is wired
+into ``AgenticStrategy`` (mean reversion) but NOT yet into
+``DonchianTrendStrategy`` — this runner refuses to pretend otherwise.
 
 Usage:
     # First run: 3 liquid markets, watched, against a PAPER Gateway
@@ -114,10 +115,11 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Phase 5 paper trading: real IB paper account, real order flow")
     parser.add_argument("--symbols", nargs="+", default=DEFAULT_SYMBOLS)
     parser.add_argument(
-        "--stage", type=int, default=1, choices=[1],
-        help="Phase 5 rollout stage (migration plan §Fázis 5). Only stage 1 "
-        "(signal + hard risk, agent OFF) is wired for the trend strategy yet — "
-        "see module docstring.",
+        "--stage", type=int, default=1, choices=[1, 2],
+        help="Phase 5 rollout stage (migration plan §Fázis 5). 1 = signal + hard "
+        "risk only; 2 = fallback rule engine ON (deterministic playbook rules, "
+        "verdicts enforced). Stages 3-5 require the LLM reviewer pipeline in "
+        "DonchianTrendStrategy — not wired yet, see module docstring.",
     )
     parser.add_argument("--entry-period", type=int, default=55, help="Pre-registered: don't change without a new pre-registration")
     parser.add_argument("--exit-period", type=int, default=20)
@@ -255,6 +257,7 @@ def main() -> int:
             gross_leverage_cap=args.gross_leverage_cap,
             cluster_leverage_cap=args.cluster_leverage_cap,
             margin_utilization_cap=args.margin_utilization_cap,
+            fallback_engine_enabled=args.stage >= 2,
             # The single real account lives under IB_VENUE, not the
             # instrument's venue — see DonchianStrategyConfig.account_venue.
             account_venue=str(IB_VENUE),
@@ -274,8 +277,12 @@ def main() -> int:
         drawdown_limit_pct=args.drawdown_limit_pct,
     )))
 
+    stage_desc = {
+        1: "signal + hard risk, agent OFF",
+        2: "fallback rule engine ON (verdicts enforced)",
+    }[args.stage]
     logger.info(
-        f"Phase 5 paper trading, stage {args.stage} (signal + hard risk, agent OFF): "
+        f"Phase 5 paper trading, stage {args.stage} ({stage_desc}): "
         f"{len(bar_type_strs)} markets, account {account_id}, entry/exit={args.entry_period}/{args.exit_period}"
     )
     logger.info("Reconciliation is ON — watch startup logs for mismatches (Phase 5 exit criterion: zero)")
