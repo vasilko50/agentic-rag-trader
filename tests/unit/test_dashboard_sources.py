@@ -78,7 +78,7 @@ def test_alerts_when_nothing_is_wrong():
 
 
 def test_alerts_fire_on_each_condition():
-    stale_bar = (datetime.now(timezone.utc) - timedelta(hours=50)).isoformat()
+    stale_bar = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
     unhealthy = {
         "written_at": datetime.now(timezone.utc).isoformat(),
         "risk": {"drawdown_pct": 12.0, "drawdown_limit_pct": 15.0,
@@ -93,6 +93,36 @@ def test_alerts_fire_on_each_condition():
     assert any("Gross leverage" in m for m in messages)
     assert any("Margin" in m for m in messages)
     assert any("bar" in m for m in messages)
+
+
+def test_healthy_daily_bar_lag_is_not_an_alert():
+    """Regression: a daily bar is labelled with the session START but
+    arrives after the close, so a ~40h-old timestamp on a weekday is
+    normal. The first threshold (36h) fired three false 'dead feed'
+    alerts on a healthy Tuesday morning."""
+    # Tuesday 08:00 UTC, newest bar labelled Monday 00:00 -> 32h.
+    now = datetime(2026, 8, 25, 8, 0, tzinfo=timezone.utc)
+    seen = datetime(2026, 8, 24, 0, 0, tzinfo=timezone.utc)
+    assert ds.bar_gap_hours(seen, now) < ds.BAR_STALE_HOURS
+
+    # Just before Tuesday's bar lands: Monday's bar is ~45h old.
+    assert ds.bar_gap_hours(seen, datetime(2026, 8, 25, 20, 30, tzinfo=timezone.utc)) \
+        < ds.BAR_STALE_HOURS
+
+
+def test_weekend_hours_do_not_count_as_staleness():
+    """Monday morning: the newest bar is Friday's, ~90 wall-clock hours
+    old, but only ~42 trading hours."""
+    friday = datetime(2026, 8, 21, 0, 0, tzinfo=timezone.utc)
+    monday = datetime(2026, 8, 24, 18, 0, tzinfo=timezone.utc)
+    assert (monday - friday).total_seconds() / 3600 >= 90
+    assert ds.bar_gap_hours(friday, monday) < ds.BAR_STALE_HOURS
+
+
+def test_genuinely_dead_feed_still_alerts():
+    seen = datetime(2026, 8, 18, 0, 0, tzinfo=timezone.utc)  # a week earlier
+    now = datetime(2026, 8, 25, 8, 0, tzinfo=timezone.utc)
+    assert ds.bar_gap_hours(seen, now) > ds.BAR_STALE_HOURS
 
 
 def test_no_node_is_an_error_alert():

@@ -168,17 +168,18 @@ def render_data_feeds(heartbeat) -> None:
         seen = datetime.fromisoformat(stamp)
         if seen.tzinfo is None:
             seen = seen.replace(tzinfo=timezone.utc)
-        hours = (now - seen).total_seconds() / 3600
+        hours = ds.bar_gap_hours(seen, now)
         rows.append({
             "piac": bar_type.split("-")[0],
             "utolsó bar": seen.strftime("%Y-%m-%d %H:%M UTC"),
-            "eltelt": f"{hours:.1f} óra",
-            "állapot": "🟢 friss" if hours * 3600 <= ds.BAR_STALE_SECS else "🔴 elavult",
+            "eltelt": f"{hours:.1f} kereskedési óra",
+            "állapot": "🟢 friss" if hours <= ds.BAR_STALE_HOURS else "🔴 elavult",
         })
     st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
     st.caption(
-        "Napi bároknál a 36 óránál régebbi utolsó bar valószínűleg halott feedet jelent "
-        "(hétvége/ünnep esetén normális lehet)."
+        f"A napi bar a session KEZDETÉVEL van címkézve, de csak a zárás után érkezik meg, "
+        f"így a legfrissebb bar időbélyege legitim módon is ~45 óra lehet. "
+        f"Küszöb: {ds.BAR_STALE_HOURS} kereskedési óra (a hétvégi órák nem számítanak bele)."
     )
 
 

@@ -159,9 +159,40 @@ def equity_history_path() -> str:
     return os.environ.get("PAPER_EQUITY_HISTORY", DEFAULT_EQUITY_HISTORY)
 
 
-# A daily bar is expected roughly once per session; anything past this
-# means the feed is probably dead rather than merely quiet.
-BAR_STALE_SECS = 36 * 3600
+# Staleness threshold for a DAILY bar, in trading hours (weekend hours
+# excluded — see bar_gap_hours).
+#
+# It is deliberately this loose. A daily bar is labelled with the START
+# of its session (Monday's bar is ts_event 00:00 Monday) but only
+# *arrives* after that session closes, ~21:00 UTC. So the newest bar's
+# own timestamp is legitimately ~45h old just before the next one lands,
+# and an earlier 36h threshold fired three false "dead feed" alerts on a
+# perfectly healthy Tuesday morning. 50h leaves headroom for a late
+# close without hiding a feed that actually died.
+BAR_STALE_HOURS = 50
+
+
+def bar_gap_hours(seen: datetime, now: datetime) -> float:
+    """Hours between a bar's timestamp and now, EXCLUDING weekend hours.
+
+    Futures do not print daily bars over the weekend, so raw elapsed
+    time would flag every Monday morning as a dead feed. Approximate but
+    honest: whole Saturdays/Sundays in the interval are subtracted.
+    """
+    if now <= seen:
+        return 0.0
+    total = (now - seen).total_seconds() / 3600
+    weekend = 0.0
+    cursor = seen
+    while cursor < now:
+        day_end = min(
+            now,
+            cursor.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1),
+        )
+        if cursor.weekday() >= 5:  # Saturday / Sunday
+            weekend += (day_end - cursor).total_seconds() / 3600
+        cursor = day_end
+    return max(0.0, total - weekend)
 
 
 def build_alerts(heartbeat: Optional[dict[str, Any]],
@@ -216,11 +247,11 @@ def build_alerts(heartbeat: Optional[dict[str, Any]],
                 continue
             if seen.tzinfo is None:
                 seen = seen.replace(tzinfo=timezone.utc)
-            gap = (now - seen).total_seconds()
-            if gap > BAR_STALE_SECS:
+            gap = bar_gap_hours(seen, now)
+            if gap > BAR_STALE_HOURS:
                 alerts.append((
                     "warning",
-                    f"{bar_type.split('-')[0]}: {gap / 3600:.0f} óra óta nem jött bar.",
+                    f"{bar_type.split('-')[0]}: {gap:.0f} kereskedési óra óta nem jött bar.",
                 ))
 
     return alerts
