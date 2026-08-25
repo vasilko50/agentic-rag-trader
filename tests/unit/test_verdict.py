@@ -54,6 +54,21 @@ class TestParseLlmResponse:
                 model_name="gpt-test",
             )
 
+    @pytest.mark.parametrize("multiplier", [0.0, 1.0])
+    def test_downgrade_with_degenerate_multiplier_rejected(self, multiplier):
+        """Regression: DOWNGRADE with size_multiplier 0.0 (really a
+        REJECT) or 1.0 (really an APPROVE) used to pass validation."""
+        with pytest.raises(InvalidAgentResponse):
+            parse_llm_response(
+                {
+                    "status": "DOWNGRADE",
+                    "size_multiplier": multiplier,
+                    "reasoning": "x",
+                    "confidence": 0.5,
+                },
+                model_name="gpt-test",
+            )
+
     def test_missing_reasoning_rejected(self):
         with pytest.raises(InvalidAgentResponse):
             parse_llm_response(
