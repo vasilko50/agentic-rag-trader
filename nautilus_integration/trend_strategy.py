@@ -27,6 +27,7 @@ from typing import Optional
 from nautilus_trader.indicators.volatility import AverageTrueRange, DonchianChannel
 from nautilus_trader.model.data import Bar
 from nautilus_trader.model.enums import OrderType
+from nautilus_trader.model.identifiers import Venue
 from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.model.position import Position
 from nautilus_trader.trading.strategy import Strategy
@@ -367,8 +368,17 @@ class DonchianTrendStrategy(Strategy):
         positions = self.cache.positions_open(instrument_id=self.instrument.id, strategy_id=self.id)
         return positions[0] if positions else None
 
+    def _account_venue(self) -> Venue:
+        """Venue the account is registered under — the instrument's own
+        venue unless config.account_venue overrides it (live/paper IB:
+        one account under INTERACTIVE_BROKERS, instruments under their
+        real venues — see DonchianStrategyConfig.account_venue)."""
+        if self.config.account_venue:
+            return Venue(self.config.account_venue)
+        return self.config.instrument_id.venue
+
     def _account_snapshot(self) -> Optional[AccountSnapshot]:
-        venue = self.instrument.id.venue
+        venue = self._account_venue()
         account = self.portfolio.account(venue)
         if account is None:
             self.log.warning(f"No account registered for venue {venue} yet — skipping this bar")
@@ -405,7 +415,7 @@ class DonchianTrendStrategy(Strategy):
         iso_year, iso_week, _ = bar_dt.isocalendar()
         trading_week = (iso_year, iso_week)
 
-        venue = self.instrument.id.venue
+        venue = self._account_venue()
         account = self.portfolio.account(venue)
         if account is None:
             return

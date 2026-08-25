@@ -17,6 +17,17 @@ class DonchianStrategyConfig(StrategyConfig, frozen=True):
     instrument_id: InstrumentId
     bar_type: BarType
 
+    # Venue the ACCOUNT lives under, when it differs from the
+    # instrument's venue. Backtest/sandbox: one (simulated) account per
+    # real instrument venue, so the default (None = use
+    # instrument_id.venue) is correct. Live/paper IB (Phase 5): the real
+    # InteractiveBrokersExecutionClient registers the single IB account
+    # under IB_VENUE ("INTERACTIVE_BROKERS") while instruments keep
+    # their real venues (NYMEX/COMEX/CBOT/CME) — without this override
+    # portfolio.account(instrument.venue) is always None and the
+    # strategy would silently skip every bar.
+    account_venue: str | None = None
+
     # --- Donchian breakout signal params (mirrors signals.trend_following.DonchianParams) ---
     strategy_label: str = "donchian_breakout"
     timeframe: str = "1day"
