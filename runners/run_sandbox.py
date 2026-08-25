@@ -296,15 +296,21 @@ def main() -> int:
     for symbol_root in args.symbols:
         if symbol_root not in IB_CONTRACT_MAP:
             continue
-        _, ib_exchange = IB_CONTRACT_MAP[symbol_root]
+        ib_symbol, ib_exchange = IB_CONTRACT_MAP[symbol_root]
         spec = FUTURES_SPECS.get(symbol_root)
         contract_multiplier = spec.multiplier if spec else 100.0
 
-        # Real venue IB resolves this root to, not a synthetic sandbox
-        # venue — see module docstring "RESOLVED" section for why a
-        # single shared fake venue can't work for a multi-exchange
-        # portfolio without a manual (and bug-prone) data-relabeling layer.
-        instrument_id = InstrumentId(Symbol(symbol_root), Venue(ib_exchange))
+        # Real venue AND real IB symbol this root resolves to, not a
+        # synthetic sandbox venue or our own key — see module docstring
+        # "RESOLVED" section for why a single shared fake venue can't
+        # work for a multi-exchange portfolio. Using ib_symbol (not
+        # symbol_root) matters for the 6 currency futures, where IB's
+        # own contract.symbol differs from our root (e.g. "6E" ->
+        # "EUR") — building the instrument_id from our own key there
+        # would never match what CONTFUT resolution actually adds to
+        # the cache, the same "Could not find instrument" failure mode
+        # already found and fixed once for CL/GC/ZN.
+        instrument_id = InstrumentId(Symbol(ib_symbol), Venue(ib_exchange))
         bar_type = BarType.from_str(f"{instrument_id}-1-DAY-LAST-EXTERNAL")
         bar_type_strs.append(str(bar_type))
 

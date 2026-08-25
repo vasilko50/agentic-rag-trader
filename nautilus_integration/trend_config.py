@@ -63,15 +63,26 @@ class DonchianStrategyConfig(StrategyConfig, frozen=True):
     # avoided on the signal side). This gate closes that gap a
     # different way: instead of estimating the rate, it reads the
     # REAL, broker-reported margin utilization
-    # (account.balance_locked / account.balance_total — IB's actual
-    # AccountState, the real dynamic SPAN figure, not a proxy) and
-    # refuses a new entry above this fraction, regardless of whether
-    # the notional cap would still allow it. Inert in backtests (every
-    # catalog instrument has margin_init=margin_maint=0, so
-    # balance_locked stays 0 — see diagnose_margin_constraint.py's
-    # module docstring), by design a live-only last line of defense
-    # that automatically tightens exactly when real SPAN rises, e.g.
-    # during a 2023-10-style correlated macro episode.
+    # (account.balance_locked / account.balance_total). Verified
+    # against the installed IB adapter's execution.py
+    # (_on_account_summary): for a REAL InteractiveBrokersExecutionClient,
+    # locked = NetLiquidation - FullAvailableFunds, IB's real dynamic
+    # SPAN figure, not a proxy. Important scope correction: this is
+    # inert not just in backtests but through the ENTIRE sandbox phase
+    # too, not only there. Every Nautilus IB-adapter-constructed
+    # instrument hardcodes margin_init=margin_maint=Decimal(0)
+    # (verified in the installed adapter's parsing/instruments.py —
+    # true for real IB-resolved contracts exactly as much as for our
+    # own catalog ones), and the sandbox's SandboxExecutionClient
+    # computes margin from those instrument-level fields via the same
+    # SimulatedExchange machinery as a backtest — it does NOT read
+    # IB's real account summary (only the real
+    # InteractiveBrokersExecutionClient, which this project's sandbox
+    # deliberately doesn't use, does that). So this gate can only
+    # become genuinely live/functional in Phase 5 (real paper/live
+    # trading with the real IB execution client), not sandbox — a
+    # sandbox run proves everything else in the entry pipeline but
+    # cannot exercise this specific gate.
     margin_utilization_cap: float = 0.5
 
     # --- Hard risk limits (mirrors risk.limits.RiskLimits) ---
