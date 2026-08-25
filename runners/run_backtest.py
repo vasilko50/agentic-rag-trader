@@ -31,6 +31,7 @@ from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+import pandas as pd
 from loguru import logger
 from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
 from nautilus_trader.backtest.models import FillModel, LatencyModel
@@ -69,12 +70,78 @@ def _find_catalog_instrument(catalog_path: str, symbol: str) -> Optional[Instrum
     return None
 
 
+HIGH_PRECISION_SCALE = 10**16
+
+
+def _read_bars_direct(
+    catalog_path: str,
+    bar_type: BarType,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+) -> list[Bar]:
+    """Read a bar parquet without Nautilus's Rust reader.
+
+    The catalog on disk was written by a high-precision (128-bit) build:
+    price/size columns are ``fixed_size_binary[16]``. The installed
+    standard-precision 1.231.0 reader expects 8 bytes and *panics*
+    (``PrecisionMismatch``) — a Rust abort, so it can't even be caught.
+    Decoding the little-endian i128 raw values ourselves keeps the whole
+    backtest suite runnable against the existing catalog.
+    """
+    import pyarrow.parquet as pq
+
+    bar_dir = Path(catalog_path) / "data" / "bar" / str(bar_type)
+    files = sorted(bar_dir.glob("*.parquet"))
+    if not files:
+        return []
+
+    start_ns = int(pd.Timestamp(start_date, tz="UTC").value) if start_date else None
+    end_ns = int(pd.Timestamp(end_date, tz="UTC").value) if end_date else None
+
+    bars: list[Bar] = []
+    for file in files:
+        table = pq.read_table(file)
+        meta = table.schema.metadata or {}
+        price_precision = int(meta.get(b"price_precision", b"2"))
+        size_precision = int(meta.get(b"size_precision", b"0"))
+        cols = {c: table.column(c).to_pylist() for c in
+                ("open", "high", "low", "close", "volume", "ts_event", "ts_init")}
+        for i in range(table.num_rows):
+            ts_event = cols["ts_event"][i]
+            if (start_ns is not None and ts_event < start_ns) or (
+                end_ns is not None and ts_event > end_ns
+            ):
+                continue
+            raw = [
+                int.from_bytes(cols[c][i], "little", signed=True) / HIGH_PRECISION_SCALE
+                for c in ("open", "high", "low", "close", "volume")
+            ]
+            bars.append(
+                Bar(
+                    bar_type=bar_type,
+                    open=Price(raw[0], price_precision),
+                    high=Price(raw[1], price_precision),
+                    low=Price(raw[2], price_precision),
+                    close=Price(raw[3], price_precision),
+                    volume=Quantity(raw[4], size_precision),
+                    ts_event=ts_event,
+                    ts_init=cols["ts_init"][i],
+                )
+            )
+    bars.sort(key=lambda b: b.ts_event)
+    return bars
+
+
 def _load_catalog_bars(
     catalog_path: str,
     bar_type: BarType,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
 ) -> list[Bar]:
+    try:
+        return _read_bars_direct(catalog_path, bar_type, start_date, end_date)
+    except Exception as e:
+        logger.warning(f"Direct parquet read failed for {bar_type}: {e}")
     catalog = ParquetDataCatalog(catalog_path)
     try:
         bars = catalog.bars(bar_types=[str(bar_type)], start=start_date, end=end_date)
