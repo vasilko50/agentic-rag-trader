@@ -289,17 +289,20 @@ class DonchianTrendStrategy(Strategy):
         Cache.currency() not existing)."""
         total = Decimal(0)
         for account in self.cache.accounts():
-            currency = account.base_currency or self.instrument.quote_currency
-            balance = account.balance_total(currency)
+            # Normalized into the instrument's quote currency (live FX
+            # rate when the account is denominated differently) so the
+            # sum never mixes currencies — an EUR account's balance
+            # added as-if-USD would overstate equity by the EUR/USD
+            # rate. Fail-closed per account: unconvertible balances are
+            # excluded (understating equity tightens the caps, never
+            # loosens them).
+            balance = self._balance_in_quote_currency(account, "total")
             if balance is None:
-                # Multi-currency account with no balance in this
-                # instrument's quote currency — balance_total() returns
-                # None there, and .as_decimal() on it would crash.
                 self.log.warning(
-                    f"Account {account.id} has no {currency} balance — excluded from portfolio equity"
+                    f"Account {account.id} excluded from portfolio equity — see preceding warning"
                 )
                 continue
-            total += balance.as_decimal()
+            total += balance
         return total
 
     def _check_notional_caps(self, intent, equity: Decimal) -> Optional[str]:
@@ -377,17 +380,56 @@ class DonchianTrendStrategy(Strategy):
             return Venue(self.config.account_venue)
         return self.config.instrument_id.venue
 
+    def _balance_in_quote_currency(self, account, kind: str) -> Optional[Decimal]:
+        """Account balance (total/free/locked) in the INSTRUMENT's quote
+        currency, converting from the account's base currency via a live
+        cached FX rate when they differ (live IB: EUR-denominated paper
+        account vs USD-quoted CME futures). Fail-closed: returns None —
+        skip the bar, don't trade on a wrong-currency equity figure —
+        when neither a direct balance nor a conversion rate exists."""
+        currency = self.instrument.quote_currency
+        getter = getattr(account, f"balance_{kind}")
+        direct = getter(currency)
+        if direct is not None:
+            return direct.as_decimal()
+
+        # Live IB registers the account with base_currency=None and one
+        # AccountBalance per actual currency held (observed: a single
+        # EUR balance on the paper account) — so convert and sum every
+        # held currency rather than relying on account.base_currency.
+        held = [c for c in account.currencies() if getter(c) is not None]
+        if not held:
+            self.log.warning(f"No balances at all on account {account.id} — skipping this bar")
+            return None
+        total = Decimal(0)
+        for held_currency in held:
+            balance = getter(held_currency)
+            if held_currency == currency:
+                total += balance.as_decimal()
+                continue
+            xrate = self.cache.get_xrate(Venue(self.config.fx_venue), held_currency, currency)
+            if not xrate:
+                self.log.warning(
+                    f"Account {account.id} holds {held_currency} but no {held_currency}/{currency} "
+                    f"rate cached from {self.config.fx_venue} yet (FX quote subscription warming "
+                    f"up?) — skipping this bar"
+                )
+                return None
+            total += balance.as_decimal() * Decimal(str(xrate))
+        return total
+
     def _account_snapshot(self) -> Optional[AccountSnapshot]:
         venue = self._account_venue()
         account = self.portfolio.account(venue)
         if account is None:
             self.log.warning(f"No account registered for venue {venue} yet — skipping this bar")
             return None
-        currency = self.instrument.quote_currency
 
-        equity = account.balance_total(currency).as_decimal()
-        cash = account.balance_free(currency).as_decimal()
-        margin_used = account.balance_locked(currency).as_decimal()
+        equity = self._balance_in_quote_currency(account, "total")
+        cash = self._balance_in_quote_currency(account, "free")
+        margin_used = self._balance_in_quote_currency(account, "locked")
+        if equity is None or cash is None or margin_used is None:
+            return None
 
         daily_pnl = equity - self._day_start_equity if self._day_start_equity is not None else Decimal(0)
         weekly_pnl = equity - self._week_start_equity if self._week_start_equity is not None else Decimal(0)
@@ -419,7 +461,9 @@ class DonchianTrendStrategy(Strategy):
         account = self.portfolio.account(venue)
         if account is None:
             return
-        current_equity = account.balance_total(self.instrument.quote_currency).as_decimal()
+        current_equity = self._balance_in_quote_currency(account, "total")
+        if current_equity is None:
+            return
 
         if self._current_trading_day != trading_day:
             self._current_trading_day = trading_day

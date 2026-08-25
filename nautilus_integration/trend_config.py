@@ -28,6 +28,14 @@ class DonchianStrategyConfig(StrategyConfig, frozen=True):
     # strategy would silently skip every bar.
     account_venue: str | None = None
 
+    # Venue whose quote ticks provide FX rates (cache.get_xrate) when
+    # the account is denominated in a different currency than the
+    # instrument's quote currency (live IB paper account in EUR, CME
+    # futures quoted in USD). Backtest/sandbox accounts are USD so this
+    # never fires there. The rate only exists if something subscribes
+    # to the FX pair's quotes — run_paper.py's FxRateSubscriber does.
+    fx_venue: str = "IDEALPRO"
+
     # --- Donchian breakout signal params (mirrors signals.trend_following.DonchianParams) ---
     strategy_label: str = "donchian_breakout"
     timeframe: str = "1day"

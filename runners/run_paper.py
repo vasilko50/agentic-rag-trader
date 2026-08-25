@@ -71,6 +71,8 @@ from nautilus_trader.adapters.interactive_brokers.factories import (
     InteractiveBrokersLiveDataClientFactory,
     InteractiveBrokersLiveExecClientFactory,
 )
+from nautilus_trader.common.actor import Actor
+from nautilus_trader.common.config import ActorConfig
 from nautilus_trader.config import LiveExecEngineConfig, LoggingConfig, RoutingConfig, TradingNodeConfig
 from nautilus_trader.live.node import TradingNode
 from nautilus_trader.model.data import BarType
@@ -86,6 +88,26 @@ from runners.run_sandbox import IB_CONTRACT_MAP
 DEFAULT_SYMBOLS = list(IB_CONTRACT_MAP.keys())
 
 PAPER_PORT = 7497  # TWS paper; live is 7496 — refuse the latter, see main()
+
+# The DUP126126 paper account is EUR-denominated: every balance-reading
+# code path (strategy _account_snapshot / _portfolio_equity, RiskActor
+# _check_drawdown) converts EUR->USD via Cache.get_xrate, which only
+# works if FX quotes are actually flowing into the cache. This actor is
+# that feed: it subscribes IDEALPRO FX quote ticks and does nothing
+# else. Without it the conversions fail closed (no trading, drawdown
+# check skipped) — safe, but a dead paper run.
+FX_INSTRUMENT_IDS = ["EUR/USD.IDEALPRO"]
+
+
+class FxRateSubscriberConfig(ActorConfig, frozen=True):
+    instrument_ids: list[str]
+
+
+class FxRateSubscriber(Actor):
+    def on_start(self) -> None:
+        for iid in self.config.instrument_ids:
+            self.subscribe_quote_ticks(InstrumentId.from_str(iid))
+            self.log.info(f"Subscribed FX quotes: {iid} (feeds Cache.get_xrate for EUR->USD conversion)")
 
 
 def parse_args() -> argparse.Namespace:
@@ -151,9 +173,20 @@ def main() -> int:
         # secType must be CONTFUT, not FUT — see run_sandbox.py "RESOLVED" section.
         load_contracts.add(IBContract(secType="CONTFUT", symbol=ib_symbol, exchange=ib_exchange, build_futures_chain=True))
 
+    # EUR/USD spot for the EUR-account -> USD balance conversion (see
+    # FxRateSubscriber above). build_futures_chain must be explicitly
+    # False: the provider-level default below is True and chains make
+    # no sense for CASH.
+    load_contracts.add(IBContract(secType="CASH", symbol="EUR", currency="USD", exchange="IDEALPRO", build_futures_chain=False))
+
     instrument_provider = InteractiveBrokersInstrumentProviderConfig(
         load_contracts=frozenset(load_contracts),
-        build_futures_chain=True,
+        # Deliberately NOT set provider-wide: a provider-level True
+        # forces chain building for EVERY contract including the CASH
+        # EUR/USD one (providers.py get_contract_details), which hangs
+        # and times out the connect. The CONTFUT contracts carry their
+        # own build_futures_chain=True, which is sufficient.
+        build_futures_chain=False,
         min_expiry_days=1,
         max_expiry_days=90,
     )
@@ -227,6 +260,10 @@ def main() -> int:
             account_venue=str(IB_VENUE),
         )
         node.trader.add_strategy(DonchianTrendStrategy(config=strategy_config))
+
+    node.trader.add_actor(FxRateSubscriber(config=FxRateSubscriberConfig(
+        instrument_ids=FX_INSTRUMENT_IDS,
+    )))
 
     node.trader.add_actor(RiskActor(config=RiskActorConfig(
         bar_types=bar_type_strs,

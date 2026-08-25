@@ -122,6 +122,13 @@ class RiskActorConfig(ActorConfig, frozen=True):
     drawdown_limit_pct: float = 15.0
     base_currency: str = "USD"
 
+    # Venue whose cached FX quotes convert a non-base_currency account
+    # balance (e.g. an EUR-denominated IB paper account) into
+    # base_currency. IDEALPRO is IB's FX venue; the paper runner
+    # subscribes EUR/USD quotes there. If no rate is cached the check
+    # is skipped (fail-closed), same as a missing venue account.
+    fx_venue: str = "IDEALPRO"
+
 
 class RiskActor(Actor):
     """Portfolio-level circuit breaker: derives consecutive-loss state
@@ -208,7 +215,31 @@ class RiskActor(Actor):
             account = self.portfolio.account(venue)
             if account is None:
                 return
-            equity += account.balance_total(self._currency).as_decimal()
+            # Live IB registers the account with base_currency=None and
+            # one AccountBalance per actual currency held (observed: a
+            # single EUR balance on the paper account) — so convert and
+            # sum every held currency. Any missing rate -> skip the
+            # whole check (fail-closed), same as a missing venue account
+            # above. Mirrors _balance_in_quote_currency in
+            # trend_strategy.py.
+            held = [c for c in account.currencies() if account.balance_total(c) is not None]
+            if not held:
+                return
+            for held_currency in held:
+                balance = account.balance_total(held_currency)
+                if held_currency == self._currency:
+                    equity += balance.as_decimal()
+                    continue
+                xrate = self.cache.get_xrate(
+                    Venue(self.config.fx_venue), held_currency, self._currency,
+                )
+                if not xrate:
+                    self.log.warning(
+                        f"No {held_currency}/{self._currency} rate cached from "
+                        f"{self.config.fx_venue} — skipping drawdown check this bar (fail-closed)."
+                    )
+                    return
+                equity += balance.as_decimal() * Decimal(str(xrate))
 
         if self._high_water_mark is None or equity > self._high_water_mark:
             self._high_water_mark = equity
