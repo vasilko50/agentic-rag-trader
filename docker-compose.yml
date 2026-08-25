@@ -11,3 +11,21 @@ services:
       - .:/app
     stdin_open: true
     tty: true
+
+  dashboard:
+    # Reuses the trader image (streamlit/plotly are already in its
+    # dependencies) — `docker compose up dashboard` builds it if needed.
+    build: .
+    image: agentic-rag-trader:latest
+    env_file:
+      - .env
+    volumes:
+      - .:/app
+    ports:
+      - "8501:8501"
+    command: >
+      streamlit run monitoring/dashboard.py
+      --server.port=8501
+      --server.address=0.0.0.0
+      --server.headless=true
+    restart: unless-stopped
