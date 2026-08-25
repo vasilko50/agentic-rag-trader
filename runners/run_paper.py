@@ -8,10 +8,11 @@ integration questions against a live Gateway (CONTFUT resolution, real
 venue identities, factory-name partitioning). What changes here:
 
 1. **One real account instead of per-venue simulated accounts.** The IB
-   execution client registers the single paper account under IB_VENUE
-   ("INTERACTIVE_BROKERS"), while instruments keep their real venues
-   (NYMEX/COMEX/CBOT/CME). Every strategy gets
-   ``account_venue="INTERACTIVE_BROKERS"`` (see
+   execution client registers the single paper account as
+   "IB-DUP126126", and Nautilus indexes accounts by the AccountId issuer
+   — so account lookups use ``ACCOUNT_VENUE`` ("IB"), NOT IB_VENUE, while
+   instruments keep their real venues (NYMEX/COMEX/CBOT/CME). Every
+   strategy gets ``account_venue="IB"`` (see
    DonchianStrategyConfig.account_venue) and the RiskActor watches that
    single venue — no capital splitting, no REFERENCE_NOTIONAL_USD.
 2. **Order routing.** The exec client is registered with
@@ -79,6 +80,7 @@ from nautilus_trader.live.node import TradingNode
 from nautilus_trader.model.data import BarType
 from nautilus_trader.model.identifiers import InstrumentId, Symbol, Venue
 
+from monitoring.heartbeat import PortfolioHeartbeat, PortfolioHeartbeatConfig
 from nautilus_integration.risk_actor import RiskActor, RiskActorConfig
 from nautilus_integration.trend_config import DonchianStrategyConfig
 from nautilus_integration.trend_strategy import DonchianTrendStrategy
@@ -98,6 +100,16 @@ PAPER_PORT = 7497  # TWS paper; live is 7496 — refuse the latter, see main()
 # else. Without it the conversions fail closed (no trading, drawdown
 # check skipped) — safe, but a dead paper run.
 FX_INSTRUMENT_IDS = ["EUR/USD.IDEALPRO"]
+
+# Venue used for ACCOUNT lookups. NOT IB_VENUE: Nautilus indexes accounts
+# by the issuer part of the AccountId, and the IB exec client registers
+# the paper account as "IB-DUP126126" -> issuer "IB". Looking it up under
+# IB_VENUE ("INTERACTIVE_BROKERS") returned None forever, which the
+# fail-closed paths then reported as "no account" (verified in the live
+# log: "no account registered for venue=INTERACTIVE_BROKERS" while
+# AccountState events for IB-DUP126126 kept arriving). Instruments still
+# use their real venues (NYMEX/COMEX/CBOT).
+ACCOUNT_VENUE = Venue("IB")
 
 
 class FxRateSubscriberConfig(ActorConfig, frozen=True):
@@ -135,7 +147,8 @@ def parse_args() -> argparse.Namespace:
         "deliberately distinct from the sandbox default so a concurrent sandbox "
         "run can't halt (or unhalt) the paper run.",
     )
-    parser.add_argument("--audit-db-dir", default="./data/paper_audit")
+    parser.add_argument("--audit-db", default="./data/paper_audit/paper.db")
+    parser.add_argument("--heartbeat-path", default="./data/paper_heartbeat.json")
     parser.add_argument("--gross-leverage-cap", type=float, default=4.0)
     parser.add_argument("--cluster-leverage-cap", type=float, default=2.0)
     parser.add_argument("--margin-utilization-cap", type=float, default=0.5)
@@ -163,7 +176,8 @@ def main() -> int:
         )
         return 1
 
-    Path(args.audit_db_dir).mkdir(parents=True, exist_ok=True)
+    Path(args.audit_db).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.heartbeat_path).parent.mkdir(parents=True, exist_ok=True)
     Path(args.shared_circuit_breaker_path).parent.mkdir(parents=True, exist_ok=True)
 
     load_contracts = set()
@@ -253,14 +267,18 @@ def main() -> int:
             order_id_tag=symbol_root,
             circuit_breaker_enabled=True,
             circuit_breaker_state_path=args.shared_circuit_breaker_path,
-            audit_db_path=f"{args.audit_db_dir}/{symbol_root}.db",
+            # One shared audit DB for the whole run (not one per symbol):
+            # the dashboard needs portfolio-level aggregates, and
+            # per-symbol files made every cross-market question a manual
+            # join. Safe under WAL — see database/db_manager.py.
+            audit_db_path=args.audit_db,
             gross_leverage_cap=args.gross_leverage_cap,
             cluster_leverage_cap=args.cluster_leverage_cap,
             margin_utilization_cap=args.margin_utilization_cap,
             fallback_engine_enabled=args.stage >= 2,
             # The single real account lives under IB_VENUE, not the
             # instrument's venue — see DonchianStrategyConfig.account_venue.
-            account_venue=str(IB_VENUE),
+            account_venue=str(ACCOUNT_VENUE),
         )
         node.trader.add_strategy(DonchianTrendStrategy(config=strategy_config))
 
@@ -268,11 +286,20 @@ def main() -> int:
         instrument_ids=FX_INSTRUMENT_IDS,
     )))
 
+    # Account/position state lives only in Nautilus's Cache, so the
+    # dashboard process cannot see it — this actor writes it out.
+    node.trader.add_actor(PortfolioHeartbeat(config=PortfolioHeartbeatConfig(
+        path=args.heartbeat_path,
+        venue=str(ACCOUNT_VENUE),
+        stage=args.stage,
+        circuit_breaker_state_path=args.shared_circuit_breaker_path,
+    )))
+
     node.trader.add_actor(RiskActor(config=RiskActorConfig(
         bar_types=bar_type_strs,
         # One real account under IB's own venue — portfolio equity IS
         # this single account, unlike the sandbox's per-venue split.
-        venues=[str(IB_VENUE)],
+        venues=[str(ACCOUNT_VENUE)],
         circuit_breaker_state_path=args.shared_circuit_breaker_path,
         drawdown_limit_pct=args.drawdown_limit_pct,
     )))

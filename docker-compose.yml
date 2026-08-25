@@ -19,6 +19,13 @@ services:
     image: agentic-rag-trader:latest
     env_file:
       - .env
+    environment:
+      # The dashboard is read-only over these two paths; both live under
+      # the bind-mounted ./data, so the container sees exactly what the
+      # host-side paper runner writes. Keep in sync with the
+      # run_paper.py --audit-db / --heartbeat-path defaults.
+      PAPER_AUDIT_DB: /app/data/paper_audit/paper.db
+      PAPER_HEARTBEAT: /app/data/paper_heartbeat.json
     volumes:
       - .:/app
     ports:
@@ -28,4 +35,10 @@ services:
       --server.port=8501
       --server.address=0.0.0.0
       --server.headless=true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health').read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     restart: unless-stopped

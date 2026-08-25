@@ -1,490 +1,270 @@
-"""
-Real-time trading dashboard using Streamlit.
+"""Live monitoring dashboard (Streamlit).
+
+Shows what the system actually records, from the three real sources —
+see monitoring/data_sources.py for why there are three.
+
+Design rule after the audit that rewrote this file: **never invent a
+number**. The previous version showed "Current Equity $100,000" whenever
+it had no data (the account is EUR-denominated and was nowhere near
+that), and reported the trading loop as stopped by inspecting tables
+that no longer exist. Missing data now renders as "N/A" plus an
+explanation of which source is silent.
+
+Data paths are overridable via the PAPER_AUDIT_DB / PAPER_HEARTBEAT env
+vars (set for the container in docker-compose.yml).
 """
 
-import streamlit as st
+from __future__ import annotations
+
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
 import pandas as pd
 import plotly.graph_objects as go
-from datetime import datetime, timedelta
-from pathlib import Path
-import sys
+import streamlit as st
 
-# Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from database.db_manager import DatabaseManager
-from database.schema import AgentDecisionRecord
-from orchestrator.config import Config
+from monitoring import data_sources as ds
+
+REFRESH_SECS = 10
 
 
-def _ensure_timezone_aware(timestamp):
-    """Helper function to ensure timestamp is timezone-aware (UTC)."""
-    from datetime import timezone
-    if timestamp is None:
-        return None
-    if timestamp.tzinfo is None:
-        return timestamp.replace(tzinfo=timezone.utc)
-    elif str(timestamp.tzinfo) != 'UTC':
-        return timestamp.astimezone(timezone.utc)
-    return timestamp
+def _fmt_money(value, currency: str = "USD") -> str:
+    if value is None:
+        return "N/A"
+    symbol = {"USD": "$", "EUR": "€"}.get(currency, f"{currency} ")
+    return f"{symbol}{value:,.2f}"
 
 
-def _normalize_timestamp_column(df: pd.DataFrame, column: str = "timestamp") -> pd.DataFrame:
-    """Normalize timestamp column to UTC timezone-aware."""
-    if df.empty or column not in df.columns:
-        return df
-    
-    from datetime import timezone
-    
-    # Convert to datetime if needed
-    if df[column].dtype == 'object':
-        df[column] = pd.to_datetime(df[column], utc=True)
-    elif df[column].dtype.tz is None:
-        df[column] = pd.to_datetime(df[column]).dt.tz_localize(timezone.utc)
-    elif str(df[column].dtype.tz) != 'UTC':
-        df[column] = df[column].dt.tz_convert(timezone.utc)
-    
-    return df
-
-
-@st.cache_data(ttl=3, show_spinner=False, hash_funcs={DatabaseManager: id})
-def load_trades(_db_manager: DatabaseManager, days: int = 1) -> pd.DataFrame:
-    """Load recent trades.
-
-    Trade persistence moved to Nautilus's own Cache/ParquetDataCatalog
-    (see database/schema.py docstring) — there is no ``trades`` table in
-    the audit-trail SQL schema anymore, so this returns an empty frame
-    and the dashboard's trade panels show their "no data" states.
-    """
-    return pd.DataFrame()
-
-
-@st.cache_data(ttl=3, show_spinner=False, hash_funcs={DatabaseManager: id})
-def load_account_snapshots(_db_manager: DatabaseManager, hours: int = 24) -> pd.DataFrame:
-    """Load account snapshots.
-
-    Account/position persistence moved to Nautilus's own Cache (see
-    database/schema.py docstring) — there is no ``account_snapshots``
-    table in the audit-trail SQL schema anymore, so this returns an
-    empty frame and the dashboard's equity panels show "no data".
-    """
-    return pd.DataFrame()
-
-
-@st.cache_data(ttl=3, show_spinner=False, hash_funcs={DatabaseManager: id})
-def load_agent_decisions(_db_manager: DatabaseManager, days: int = 1) -> pd.DataFrame:
-    """Load recent agent decisions."""
-    try:
-        from datetime import datetime, timedelta, timezone
-        
-        with _db_manager.get_session() as session:
-            start_date = datetime.now(timezone.utc) - timedelta(days=days)
-            decisions = session.query(AgentDecisionRecord).filter(
-                AgentDecisionRecord.timestamp >= start_date
-            ).order_by(AgentDecisionRecord.timestamp.desc()).all()
-            
-            if not decisions:
-                return pd.DataFrame()
-            
-            data = []
-            for decision in decisions:
-                timestamp = _ensure_timezone_aware(decision.timestamp)
-                
-                data.append({
-                    "timestamp": timestamp,
-                    "status": decision.status,
-                    "reasoning": decision.reasoning[:200] if decision.reasoning else "",  # Increased from 100 to 200
-                    "llm_model": decision.model_name,
-                    "tokens_used": decision.tokens_used or 0,
-                    "latency_ms": decision.latency_ms or 0
-                })
-            
-            df = pd.DataFrame(data)
-            df = _normalize_timestamp_column(df)
-            
-            return df
-    except Exception as e:
-        st.error(f"Error loading agent decisions: {e}")
-        return pd.DataFrame()
-
-
-def plot_equity_chart(df: pd.DataFrame):
-    """Plot equity over time."""
-    if df.empty:
-        st.warning("No account data available")
-        return
-    
-    fig = go.Figure()
-    
-    # Equity line
-    fig.add_trace(go.Scatter(
-        x=df["timestamp"],
-        y=df["equity"],
-        mode="lines",
-        name="Equity",
-        line=dict(color="blue", width=2),
-        hovertemplate="<b>Equity</b><br>%{x}<br>$%{y:,.2f}<extra></extra>"
-    ))
-    
-    # Daily P&L line with dynamic color
-    daily_pnl_colors = ["green" if pnl >= 0 else "red" for pnl in df["daily_pnl"]]
-    fig.add_trace(go.Scatter(
-        x=df["timestamp"],
-        y=df["daily_pnl"],
-        mode="lines+markers",
-        name="Daily P&L",
-        line=dict(color="green", width=1),
-        marker=dict(size=4),
-        yaxis="y2",
-        hovertemplate="<b>Daily P&L</b><br>%{x}<br>$%{y:+,.2f}<extra></extra>"
-    ))
-    
-    # Add zero line for P&L
-    fig.add_hline(
-        y=0,
-        line_dash="dash",
-        line_color="gray",
-        opacity=0.5,
-        yref="y2"
-    )
-    
-    fig.update_layout(
-        title="Account Equity & Daily P&L",
-        xaxis_title="Time",
-        yaxis_title="Equity ($)",
-        yaxis2=dict(title="Daily P&L ($)", overlaying="y", side="right"),
-        height=400,
-        hovermode="x unified",
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
-    )
-    
-    st.plotly_chart(fig, use_container_width=True)
-
-
-def plot_pnl_distribution(df: pd.DataFrame):
-    """Plot P&L distribution."""
-    if df.empty:
-        st.warning("No trades available")
-        return
-    
-    pnl = df["pnl"].dropna()
-    if pnl.empty:
-        st.warning("No P&L data available")
-        return
-    
-    fig = go.Figure()
-    
-    fig.add_trace(go.Histogram(
-        x=pnl,
-        nbinsx=20,
-        name="P&L Distribution",
-        marker_color="lightblue"
-    ))
-    
-    fig.add_vline(
-        x=0,
-        line_dash="dash",
-        line_color="red",
-        annotation_text="Break Even"
-    )
-    
-    fig.update_layout(
-        title="P&L Distribution",
-        xaxis_title="P&L ($)",
-        yaxis_title="Frequency",
-        height=300
-    )
-    
-    st.plotly_chart(fig, use_container_width=True)
-
-
-def main():
-    """Main dashboard function."""
-    # Force cache refresh by adding version
-    CACHE_VERSION = "2.0"  # Increment to force cache refresh
-    
-    st.set_page_config(
-        page_title="Trading System Dashboard",
-        page_icon="📈",
-        layout="wide"
-    )
-    
-    st.title("📈 Agentic RAG Trading System Dashboard")
-    st.markdown("---")
-    
-    # Load configuration
-    try:
-        config = Config.load_from_file()
-        mode = "PAPER" if config.is_paper_trading() else "LIVE"
-        st.sidebar.markdown(f"**Mode**: {mode}")
-    except Exception as e:
-        st.sidebar.error(f"Config error: {e}")
-        config = None
-        mode = "UNKNOWN"
-    
-    # Initialize database
-    try:
-        if config:
-            db_manager = DatabaseManager(
-                db_path=config.database.path,
-                db_type=config.database.type
-            )
-        else:
-            db_manager = DatabaseManager()
-        
-        if not db_manager.health_check():
-            st.error("Database connection failed")
-            return
-    except Exception as e:
-        st.error(f"Database initialization error: {e}")
-        return
-    
-    # Sidebar filters
-    st.sidebar.header("Filters")
-    days = st.sidebar.slider("Days to show", 1, 30, 1)
-    hours = st.sidebar.slider("Hours for account history", 1, 168, 24)
-    
-    # Auto-refresh
-    auto_refresh = st.sidebar.checkbox("Auto-refresh (5s)", value=False)
-    st.session_state.auto_refresh = auto_refresh
-    
-    # Manual refresh button
-    if st.sidebar.button("🔄 Refresh Now"):
-        st.cache_data.clear()
-        st.rerun()
-    
-    # Load data (timezone conversion is handled in load functions)
-    trades_df = load_trades(_db_manager=db_manager, days=days)
-    snapshots_df = load_account_snapshots(_db_manager=db_manager, hours=hours)
-    decisions_df = load_agent_decisions(_db_manager=db_manager, days=days)
-    
-    # Key Metrics
-    st.header("📊 Key Metrics")
-    
+def render_status(heartbeat, cb_state, audit_db: str) -> None:
+    st.header("Rendszerállapot")
+    status, age = ds.node_status(heartbeat)
     col1, col2, col3, col4 = st.columns(4)
-    
+
     with col1:
-        # Calculate current equity: use latest snapshot, or calculate from trades
-        if not snapshots_df.empty:
-            # Use latest snapshot equity (most accurate)
-            current_equity = snapshots_df["equity"].iloc[-1]
-        elif not trades_df.empty:
-            # Calculate from trades if no snapshots available
-            # Assume initial capital and add all P&L
-            initial_capital = 100000.0  # Default initial capital
-            total_pnl = trades_df["pnl"].sum()
-            current_equity = initial_capital + total_pnl
+        label = {"running": "Fut", "stale": "Elakadt", "down": "Nem fut"}[status]
+        icon = {"running": "🟢", "stale": "🟡", "down": "🔴"}[status]
+        st.metric("Trading node", f"{icon} {label}")
+        if age is not None:
+            st.caption(f"Utolsó életjel: {age:.0f}s")
         else:
-            # No data available
-            current_equity = 100000.0  # Default starting equity
-        st.metric("Current Equity", f"${current_equity:,.2f}")
-    
+            st.caption("Nincs heartbeat fájl")
+
     with col2:
-        # Calculate daily P&L: prefer snapshot (most accurate), fallback to trades
-        if not snapshots_df.empty:
-            # Use latest snapshot daily_pnl (most accurate, includes unrealized P&L)
-            daily_pnl = snapshots_df["daily_pnl"].iloc[-1]
-        elif not trades_df.empty:
-            # Fallback: calculate from today's trades
-            from datetime import timezone
-            today = datetime.now(timezone.utc).date()
-            today_trades = trades_df[trades_df["timestamp"].dt.date == today]
-            daily_pnl = today_trades["pnl"].sum() if not today_trades.empty else 0.0
+        if cb_state is None:
+            st.metric("Circuit breaker", "N/A")
+            st.caption("Nincs állapotfájl")
         else:
-            daily_pnl = 0.0
-        
-        # Format delta color
-        delta_color = "normal" if daily_pnl >= 0 else "inverse"
-        st.metric("Daily P&L", f"${daily_pnl:,.2f}", delta=f"{daily_pnl:+,.2f}", delta_color=delta_color)
-    
+            halted = bool(cb_state.get("is_halted"))
+            st.metric("Circuit breaker", "🔴 LEÁLLÍTVA" if halted else "🟢 Aktív")
+            st.caption(
+                f"Egymás utáni veszteség: {cb_state.get('consecutive_losses', 'N/A')} | "
+                f"utolsó 10-ből: {len(cb_state.get('last_10_results', []) or [])}"
+            )
+
     with col3:
-        if not trades_df.empty:
-            total_trades = len(trades_df)
-            winning_trades = len(trades_df[trades_df["pnl"] > 0])
-            win_rate = (winning_trades / total_trades * 100) if total_trades > 0 else 0
-            st.metric("Win Rate", f"{win_rate:.1f}%", f"{winning_trades}/{total_trades}")
-        else:
-            st.metric("Win Rate", "N/A")
-    
+        stage = heartbeat.get("stage") if heartbeat else None
+        st.metric("Fázis 5 / stage", str(stage) if stage else "N/A")
+        st.caption("2 = fallback szabálymotor él")
+
     with col4:
-        if not snapshots_df.empty:
-            open_positions = snapshots_df["open_positions"].iloc[-1]
-            st.metric("Open Positions", f"{int(open_positions)}")
+        db_ok = Path(audit_db).exists()
+        st.metric("Audit DB", "🟢 Elérhető" if db_ok else "🔴 Nincs")
+        st.caption(audit_db)
+
+    if status == "down":
+        st.error(
+            "Nincs friss életjel a trading node-tól. Vagy nem fut, vagy a "
+            "heartbeat útvonal nem egyezik (PAPER_HEARTBEAT)."
+        )
+    elif status == "stale":
+        st.warning(f"A heartbeat {age:.0f} másodperces — a node valószínűleg elakadt vagy leállt.")
+
+
+def render_portfolio(heartbeat) -> None:
+    st.header("Portfólió")
+    if heartbeat is None:
+        st.info(
+            "Nincs portfólió-adat: a számla- és pozícióállapot a Nautilus Cache-ében él, "
+            "amit a futó node heartbeatje ír ki. Indítsd a runners/run_paper.py-t."
+        )
+        return
+
+    quote = heartbeat.get("quote_currency", "USD")
+    col1, col2, col3, col4 = st.columns(4)
+
+    with col1:
+        st.metric(f"Equity ({quote})", _fmt_money(heartbeat.get("equity"), quote))
+        if heartbeat.get("equity") is None and heartbeat.get("balances"):
+            st.caption("Nincs FX árfolyam a konverzióhoz")
+    with col2:
+        balances = heartbeat.get("balances") or {}
+        if balances:
+            st.metric("Számlaegyenleg", " / ".join(
+                _fmt_money(v, c) for c, v in balances.items()
+            ))
         else:
-            st.metric("Open Positions", "0")
-    
-    # Charts
-    col1, col2 = st.columns(2)
-    
-    with col1:
-        st.subheader("Account Equity")
-        plot_equity_chart(snapshots_df)
-    
-    with col2:
-        st.subheader("P&L Distribution")
-        plot_pnl_distribution(trades_df)
-    
-    # Recent Trades
-    st.header("📋 Recent Trades")
-    
-    # Check for test data
-    if not trades_df.empty:
-        test_trades = trades_df[trades_df["strategy"] == "test_strategy"]
-        if not test_trades.empty:
-            st.warning("⚠️ **Test data detected**: Some trades are from test runs (test_strategy). These are not real trading data.")
-    
-    if not trades_df.empty:
-        # Format for display
-        display_df = trades_df.copy()
-        display_df["timestamp"] = display_df["timestamp"].dt.strftime("%Y-%m-%d %H:%M:%S")
-        display_df["entry_price"] = display_df["entry_price"].apply(lambda x: f"${x:.2f}")
-        # Handle exit_price: format if not null, otherwise "N/A"
-        # Use fillna to handle NaN values, then format
-        display_df["exit_price"] = display_df["exit_price"].fillna("N/A")
-        display_df["exit_price"] = display_df["exit_price"].apply(
-            lambda x: f"${x:.2f}" if isinstance(x, (int, float)) else "N/A"
-        )
-        display_df["pnl"] = display_df["pnl"].apply(lambda x: f"${x:+,.2f}")
-        
-        st.dataframe(
-            display_df[[
-                "timestamp", "symbol", "direction", "size",
-                "entry_price", "exit_price", "pnl",
-                "strategy", "agent_status", "agent_confidence"
-            ]],
-            width='stretch',
-            hide_index=True
-        )
-    else:
-        st.info("No trades found")
-    
-    # Agent Statistics
-    st.header("🤖 Agent Statistics")
-    
-    if not decisions_df.empty:
-        col1, col2, col3 = st.columns(3)
-        
-        with col1:
-            total_decisions = len(decisions_df)
-            approved = len(decisions_df[decisions_df["status"] == "APPROVE"])
-            approval_rate = (approved / total_decisions * 100) if total_decisions > 0 else 0
-            st.metric("Approval Rate", f"{approval_rate:.1f}%", f"{approved}/{total_decisions}")
-        
-        with col2:
-            rejected = len(decisions_df[decisions_df["status"] == "REJECT"])
-            rejection_rate = (rejected / total_decisions * 100) if total_decisions > 0 else 0
-            st.metric("Rejection Rate", f"{rejection_rate:.1f}%", f"{rejected}/{total_decisions}")
-        
-        with col3:
-            downgraded = len(decisions_df[decisions_df["status"] == "DOWNGRADE"])
-            downgrade_rate = (downgraded / total_decisions * 100) if total_decisions > 0 else 0
-            st.metric("Downgrade Rate", f"{downgrade_rate:.1f}%", f"{downgraded}/{total_decisions}")
-        
-        # Additional metrics row
-        col4, col5 = st.columns(2)
-        with col4:
-            avg_latency = decisions_df["latency_ms"].mean()
-            st.metric("Avg Latency", f"{avg_latency:.0f} ms")
-        
-        with col5:
-            total_tokens = decisions_df["tokens_used"].sum()
-            st.metric("Total Tokens", f"{total_tokens:,}")
-        
-        # Agent decisions table
-        st.subheader("Recent Agent Decisions")
-        display_decisions = decisions_df.copy()
-        display_decisions["timestamp"] = display_decisions["timestamp"].dt.strftime("%Y-%m-%d %H:%M:%S")
-        
-        # Show full reasoning in expandable format
-        st.dataframe(
-            display_decisions[["timestamp", "status", "reasoning", "llm_model", "latency_ms", "tokens_used"]],
-            width='stretch',
-            hide_index=True,
-            column_config={
-                "reasoning": st.column_config.TextColumn(
-                    "Reasoning",
-                    width="large",
-                    help="Agent decision reasoning (truncated to 200 chars)"
-                )
-            }
-        )
-    else:
-        st.info("No agent decisions found")
-    
-    # System Health
-    st.header("💚 System Health")
-    
-    col1, col2, col3 = st.columns(3)
-    
-    with col1:
-        db_status = "✅ Connected" if db_manager.health_check() else "❌ Disconnected"
-        st.metric("Database", db_status)
-    
-    with col2:
-        # Check if trading loop is running by checking for recent activity
-        # Trading loop is considered running if there's activity in last 5 minutes
-        trading_loop_running = False
-        trading_loop_status = "🔴 Stopped"
-        
-        try:
-            # Check for recent snapshots (trading loop records snapshots regularly)
-            if not snapshots_df.empty:
-                from datetime import timezone
-                cutoff_time = datetime.now(timezone.utc) - timedelta(minutes=5)
-                recent_snapshots = snapshots_df[snapshots_df["timestamp"] >= cutoff_time]
-                if not recent_snapshots.empty:
-                    trading_loop_running = True
-                    trading_loop_status = "🟢 Running"
-            
-            # Also check for recent trades as additional indicator
-            if not trading_loop_running and not trades_df.empty:
-                from datetime import timezone
-                cutoff_time = datetime.now(timezone.utc) - timedelta(minutes=5)
-                recent_trades = trades_df[trades_df["timestamp"] >= cutoff_time]
-                if not recent_trades.empty:
-                    trading_loop_running = True
-                    trading_loop_status = "🟢 Running"
-            
-            # Also check for recent agent decisions
-            if not trading_loop_running and not decisions_df.empty:
-                from datetime import timezone
-                cutoff_time = datetime.now(timezone.utc) - timedelta(minutes=5)
-                recent_decisions = decisions_df[decisions_df["timestamp"] >= cutoff_time]
-                if not recent_decisions.empty:
-                    trading_loop_running = True
-                    trading_loop_status = "🟢 Running"
-        except Exception as e:
-            # If check fails, show unknown status
-            trading_loop_status = "🟡 Unknown"
-        
-        st.metric("Trading Loop", trading_loop_status)
-    
+            st.metric("Számlaegyenleg", "N/A")
+        st.caption(heartbeat.get("account_id") or "nincs regisztrált számla")
     with col3:
-        # Agent activity: count decisions in last hour
-        if not decisions_df.empty:
-            try:
-                from datetime import timezone
-                cutoff_time = datetime.now(timezone.utc) - timedelta(hours=1)
-                recent_decisions = decisions_df[decisions_df["timestamp"] >= cutoff_time]
-                if len(recent_decisions) > 0:
-                    st.metric("Agent Activity", f"{len(recent_decisions)} decisions/hour")
-                else:
-                    st.metric("Agent Activity", "Inactive")
-            except Exception as e:
-                st.error(f"Error calculating agent activity: {e}")
-                st.metric("Agent Activity", "Error")
-        else:
-            st.metric("Agent Activity", "No data")
+        st.metric("Nyitott pozíciók", str(len(heartbeat.get("positions") or [])))
+    with col4:
+        margins = heartbeat.get("margin_used") or {}
+        st.metric(
+            "Lekötött margin",
+            " / ".join(_fmt_money(v, c) for c, v in margins.items()) if margins else "N/A",
+        )
+
+    positions = heartbeat.get("positions") or []
+    if positions:
+        st.dataframe(
+            pd.DataFrame(positions),
+            width="stretch",
+            hide_index=True,
+        )
+    else:
+        st.caption("Nincs nyitott pozíció.")
+
+
+def render_decision_funnel(verdicts: pd.DataFrame, fallbacks: pd.DataFrame,
+                           decisions: pd.DataFrame) -> None:
+    """The single most useful panel for stage 1-2: of the signals that
+    fired, how many survived each gate — and what killed the rest."""
+    st.header("Döntési tölcsér")
+
+    pre = verdicts[verdicts["stage"] == "PRE"] if not verdicts.empty else pd.DataFrame()
+    post = verdicts[verdicts["stage"] == "POST"] if not verdicts.empty else pd.DataFrame()
+    approved_post = post[post["approved"] == 1] if not post.empty else pd.DataFrame()
+
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("PRE risk check", str(len(pre)) if not verdicts.empty else "0")
+    col2.metric("Ágens/fallback döntés", str(len(decisions)))
+    col3.metric("POST jóváhagyva", str(len(approved_post)) if not post.empty else "0")
+    col4.metric("Elutasítva (fallback event)", str(len(fallbacks)))
+
+    if verdicts.empty and fallbacks.empty and decisions.empty:
+        st.info(
+            "Még nincs egyetlen rögzített döntés sem. Napi bároknál ez normális, "
+            "amíg nem történik Donchian-kitörés."
+        )
+        return
+
+    if not fallbacks.empty and "reason" in fallbacks.columns:
+        st.subheader("Elutasítási okok")
+        counts = fallbacks["reason"].value_counts().reset_index()
+        counts.columns = ["ok", "darab"]
+        fig = go.Figure(go.Bar(x=counts["darab"], y=counts["ok"], orientation="h"))
+        fig.update_layout(height=max(220, 40 * len(counts)), margin=dict(l=10, r=10, t=10, b=10))
+        st.plotly_chart(fig, width="stretch")
+        st.dataframe(
+            fallbacks[["timestamp", "instrument_id", "reason", "detail"]],
+            width="stretch", hide_index=True,
+        )
+
+
+def render_risk_verdicts(verdicts: pd.DataFrame) -> None:
+    st.header("Hard risk engine")
+    if verdicts.empty:
+        st.info("Nincs rögzített risk verdikt a választott időszakban.")
+        return
+    cols = [c for c in ["timestamp", "instrument_id", "side", "stage", "approved",
+                        "approved_qty", "reason"] if c in verdicts.columns]
+    st.dataframe(verdicts[cols], width="stretch", hide_index=True)
+
+
+def render_agent_decisions(decisions: pd.DataFrame) -> None:
+    st.header("Ágens / fallback döntések")
+    if decisions.empty:
+        st.info(
+            "Nincs rögzített döntés. Stage 2-ben a fallback szabálymotor csak akkor "
+            "ír ide, ha egy jel átjutott a PRE risk checken."
+        )
+        return
+
+    total = len(decisions)
+    col1, col2, col3 = st.columns(3)
+    for col, status, label in (
+        (col1, "APPROVE", "Jóváhagyás"),
+        (col2, "DOWNGRADE", "Méretcsökkentés"),
+        (col3, "REJECT", "Elutasítás"),
+    ):
+        count = int((decisions["status"] == status).sum())
+        col.metric(f"{label} arány", f"{count / total * 100:.1f}%", f"{count}/{total}")
+
+    if "latency_ms" in decisions.columns and decisions["latency_ms"].notna().any():
+        col4, col5 = st.columns(2)
+        col4.metric("Átlagos latencia", f"{decisions['latency_ms'].mean():.0f} ms")
+        tokens = decisions["tokens_used"].fillna(0).sum() if "tokens_used" in decisions else 0
+        col5.metric("Összes token", f"{int(tokens):,}")
+
+    cols = [c for c in ["timestamp", "instrument_id", "side", "status", "size_multiplier",
+                        "reasoning", "model_name"] if c in decisions.columns]
+    st.dataframe(decisions[cols], width="stretch", hide_index=True)
+
+
+def render_llm_panel(telemetry: pd.DataFrame) -> None:
+    st.header("LLM telemetria")
+    if telemetry.empty:
+        st.info(
+            "Nincs LLM-hívás. Ez stage 1-2-ben helyes: az LLM-reviewer csak stage 3-tól "
+            "kapcsolódik be a trend stratégiába."
+        )
+        return
+    ok = int((telemetry["success"] == 1).sum())
+    col1, col2, col3 = st.columns(3)
+    col1.metric("Hívások", str(len(telemetry)))
+    col2.metric("Sikeres", f"{ok / len(telemetry) * 100:.1f}%")
+    col3.metric("Átlagos latencia", f"{telemetry['latency_ms'].mean():.0f} ms")
+    st.dataframe(telemetry, width="stretch", hide_index=True)
+
+
+@st.fragment(run_every=REFRESH_SECS)
+def render_body(audit_db: str, hb_path: str, days: int) -> None:
+    """Everything that needs refreshing lives in one fragment — the old
+    implementation slept 5s in the main thread and called st.rerun(),
+    which blocked rendering on every cycle."""
+    heartbeat = ds.load_heartbeat(hb_path)
+    cb_path = (heartbeat or {}).get("circuit_breaker_state_path") or ds.DEFAULT_CB_STATE
+    cb_state = ds.load_circuit_breaker(cb_path)
+
+    decisions = ds.load_agent_decisions(audit_db, days)
+    verdicts = ds.load_risk_verdicts(audit_db, days)
+    fallbacks = ds.load_fallback_events(audit_db, days)
+    telemetry = ds.load_llm_telemetry(audit_db, days)
+
+    render_status(heartbeat, cb_state, audit_db)
+    st.divider()
+    render_portfolio(heartbeat)
+    st.divider()
+    render_decision_funnel(verdicts, fallbacks, decisions)
+    st.divider()
+    render_agent_decisions(decisions)
+    st.divider()
+    render_risk_verdicts(verdicts)
+    st.divider()
+    render_llm_panel(telemetry)
+    st.caption(f"Frissítve: {datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC "
+               f"(automatikus {REFRESH_SECS}s-onként)")
+
+
+def main() -> None:
+    st.set_page_config(page_title="Agentic RAG Trader", page_icon="📈", layout="wide")
+    st.title("📈 Agentic RAG Trader — élő monitoring")
+
+    audit_db = st.sidebar.text_input("Audit DB", value=ds.audit_db_path())
+    hb_path = st.sidebar.text_input("Heartbeat JSON", value=ds.heartbeat_path())
+    days = st.sidebar.slider("Időszak (nap)", 1, 90, 7)
+    if st.sidebar.button("🔄 Frissítés most"):
+        st.rerun()
+    st.sidebar.caption(
+        "Az equity és a pozíciók a futó node heartbeatjéből jönnek "
+        "(a Nautilus Cache nem olvasható kívülről); a döntések a közös audit DB-ből."
+    )
+
+    render_body(audit_db, hb_path, days)
 
 
 if __name__ == "__main__":
     main()
-    
-    # Handle auto-refresh after main execution (non-blocking)
-    if 'auto_refresh' in st.session_state and st.session_state.auto_refresh:
-        # Use Streamlit's automatic rerun with delay
-        # This is non-blocking and allows the page to render
-        import time
-        time.sleep(5)
-        st.rerun()
-

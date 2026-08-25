@@ -2,7 +2,7 @@
 Database manager for connection and session management.
 """
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker, Session
 from pathlib import Path
 from typing import Optional
@@ -44,6 +44,21 @@ class DatabaseManager:
             connect_args={"check_same_thread": False} if db_type == "sqlite" else {}
         )
         
+        if db_type == "sqlite":
+            # WAL + a real busy timeout: the paper runner points every
+            # strategy AND the dashboard at one shared audit DB, so
+            # concurrent writers/readers are the normal case now. In the
+            # default rollback-journal mode a reading dashboard blocks a
+            # writing strategy ("database is locked"), which would drop
+            # audit rows — the one thing this DB exists to prevent.
+            @event.listens_for(self.engine, "connect")
+            def _set_sqlite_pragmas(dbapi_connection, _record):
+                cursor = dbapi_connection.cursor()
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA busy_timeout=5000")
+                cursor.execute("PRAGMA synchronous=NORMAL")
+                cursor.close()
+
         self.SessionLocal = sessionmaker(
             bind=self.engine,
             autocommit=False,
