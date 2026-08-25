@@ -26,6 +26,7 @@ services:
       # run_paper.py --audit-db / --heartbeat-path defaults.
       PAPER_AUDIT_DB: /app/data/paper_audit/paper.db
       PAPER_HEARTBEAT: /app/data/paper_heartbeat.json
+      PAPER_EQUITY_HISTORY: /app/data/paper_equity_history.jsonl
     volumes:
       - .:/app
     ports:

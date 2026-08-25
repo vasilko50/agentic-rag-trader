@@ -30,6 +30,7 @@ from sqlalchemy import create_engine
 DEFAULT_AUDIT_DB = "./data/paper_audit/paper.db"
 DEFAULT_HEARTBEAT = "./data/paper_heartbeat.json"
 DEFAULT_CB_STATE = "./data/circuit_breaker_state.json"
+DEFAULT_EQUITY_HISTORY = "./data/paper_equity_history.jsonl"
 
 # How stale the heartbeat may be before the node counts as down. The
 # heartbeat interval is 30s by default, so 3 missed writes.
@@ -123,6 +124,106 @@ def node_status(heartbeat: Optional[dict[str, Any]]) -> tuple[str, Optional[floa
     if age is None:
         return "down", None
     return ("running" if age <= HEARTBEAT_STALE_SECS else "stale"), age
+
+
+def load_equity_history(path: str, max_points: int = 5000) -> pd.DataFrame:
+    """Append-only equity log written by the heartbeat actor (JSON lines).
+
+    Reads only the tail: this file grows by one line per heartbeat
+    (2,880/day at 30s), and the chart never needs more than the recent
+    window.
+    """
+    p = Path(path)
+    if not p.exists():
+        return pd.DataFrame()
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()[-max_points:]
+    except OSError:
+        return pd.DataFrame()
+    rows = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue  # a torn final line is normal while appending
+        if row.get("equity") is not None:
+            rows.append(row)
+    if not rows:
+        return pd.DataFrame()
+    df = pd.DataFrame(rows)
+    df["ts"] = pd.to_datetime(df["ts"], utc=True, errors="coerce")
+    return df.dropna(subset=["ts"]).sort_values("ts")
+
+
+def equity_history_path() -> str:
+    return os.environ.get("PAPER_EQUITY_HISTORY", DEFAULT_EQUITY_HISTORY)
+
+
+# A daily bar is expected roughly once per session; anything past this
+# means the feed is probably dead rather than merely quiet.
+BAR_STALE_SECS = 36 * 3600
+
+
+def build_alerts(heartbeat: Optional[dict[str, Any]],
+                 cb_state: Optional[dict[str, Any]]) -> list[tuple[str, str]]:
+    """Derive active alerts as (severity, message) pairs.
+
+    Severity is 'error' or 'warning'. Computed on read rather than
+    pushed by the node: nothing here needs to survive a dashboard
+    restart, and a missing alert channel must never block trading.
+    """
+    alerts: list[tuple[str, str]] = []
+
+    status, age = node_status(heartbeat)
+    if status == "down":
+        alerts.append(("error", "A trading node nem fut (nincs heartbeat)."))
+    elif status == "stale":
+        alerts.append(("error", f"A heartbeat {age:.0f}s óta nem frissült — a node elakadt."))
+
+    if cb_state and cb_state.get("is_halted"):
+        alerts.append(("error", "A circuit breaker LEÁLLÍTOTTA a kereskedést."))
+
+    if heartbeat:
+        risk = heartbeat.get("risk") or {}
+        limit = risk.get("drawdown_limit_pct")
+        drawdown = risk.get("drawdown_pct")
+        if limit and drawdown is not None and drawdown >= limit * 0.7:
+            alerts.append((
+                "error" if drawdown >= limit else "warning",
+                f"Drawdown {drawdown:.1f}% a {limit:.0f}%-os limitből.",
+            ))
+
+        for name, value, cap in (
+            ("Gross leverage", risk.get("gross_leverage"), risk.get("gross_leverage_cap")),
+            ("Margin kihasználtság", risk.get("margin_utilization"),
+             risk.get("margin_utilization_cap")),
+        ):
+            if value is not None and cap and value >= cap * 0.8:
+                alerts.append((
+                    "error" if value >= cap else "warning",
+                    f"{name} {value:.2f} a {cap:.2f}-es cap-ből.",
+                ))
+
+        now = datetime.now(timezone.utc)
+        last_bar = heartbeat.get("last_bar") or {}
+        for bar_type in heartbeat.get("watched_bar_types") or []:
+            stamp = last_bar.get(bar_type)
+            if not stamp:
+                continue  # never received one yet — covered by the panel
+            try:
+                seen = datetime.fromisoformat(stamp)
+            except ValueError:
+                continue
+            if seen.tzinfo is None:
+                seen = seen.replace(tzinfo=timezone.utc)
+            gap = (now - seen).total_seconds()
+            if gap > BAR_STALE_SECS:
+                alerts.append((
+                    "warning",
+                    f"{bar_type.split('-')[0]}: {gap / 3600:.0f} óra óta nem jött bar.",
+                ))
+
+    return alerts
 
 
 def load_circuit_breaker(path: str) -> Optional[dict[str, Any]]:

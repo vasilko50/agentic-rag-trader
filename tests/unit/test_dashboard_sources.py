@@ -66,6 +66,65 @@ def test_reads_real_audit_schema(tmp_path):
         assert loader(db_path).empty
 
 
+def test_alerts_when_nothing_is_wrong():
+    healthy = {
+        "written_at": datetime.now(timezone.utc).isoformat(),
+        "risk": {"drawdown_pct": 0.1, "drawdown_limit_pct": 15.0,
+                 "gross_leverage": 0.0, "gross_leverage_cap": 4.0},
+        "watched_bar_types": ["CL.NYMEX-1-DAY-LAST-EXTERNAL"],
+        "last_bar": {"CL.NYMEX-1-DAY-LAST-EXTERNAL": datetime.now(timezone.utc).isoformat()},
+    }
+    assert ds.build_alerts(healthy, {"is_halted": False}) == []
+
+
+def test_alerts_fire_on_each_condition():
+    stale_bar = (datetime.now(timezone.utc) - timedelta(hours=50)).isoformat()
+    unhealthy = {
+        "written_at": datetime.now(timezone.utc).isoformat(),
+        "risk": {"drawdown_pct": 12.0, "drawdown_limit_pct": 15.0,
+                 "gross_leverage": 3.6, "gross_leverage_cap": 4.0,
+                 "margin_utilization": 0.45, "margin_utilization_cap": 0.5},
+        "watched_bar_types": ["CL.NYMEX-1-DAY-LAST-EXTERNAL"],
+        "last_bar": {"CL.NYMEX-1-DAY-LAST-EXTERNAL": stale_bar},
+    }
+    messages = [m for _, m in ds.build_alerts(unhealthy, {"is_halted": True})]
+    assert any("circuit breaker" in m.lower() for m in messages)
+    assert any("Drawdown" in m for m in messages)
+    assert any("Gross leverage" in m for m in messages)
+    assert any("Margin" in m for m in messages)
+    assert any("bar" in m for m in messages)
+
+
+def test_no_node_is_an_error_alert():
+    severities = [s for s, _ in ds.build_alerts(None, None)]
+    assert "error" in severities
+
+
+def test_unknown_risk_values_do_not_alert():
+    """A None utilization must not be treated as 0 (safe) or as breached."""
+    hb = {
+        "written_at": datetime.now(timezone.utc).isoformat(),
+        "risk": {"gross_leverage": None, "gross_leverage_cap": 4.0,
+                 "drawdown_pct": None, "drawdown_limit_pct": 15.0},
+        "watched_bar_types": [],
+        "last_bar": {},
+    }
+    assert ds.build_alerts(hb, None) == []
+
+
+def test_equity_history_skips_torn_and_null_lines(tmp_path):
+    path = tmp_path / "hist.jsonl"
+    path.write_text(
+        '{"ts": "2026-08-25T14:00:00+00:00", "equity": 100.0}\n'
+        '{"ts": "2026-08-25T14:00:30+00:00", "equity": null}\n'
+        '{"ts": "2026-08-25T14:01:00+00:00", "equity": 101.0}\n'
+        '{"ts": "2026-08-25T14:01:3',  # torn final line, as while appending
+        encoding="utf-8",
+    )
+    df = ds.load_equity_history(str(path))
+    assert list(df["equity"]) == [100.0, 101.0]
+
+
 def test_dashboard_renders_with_no_data(tmp_path, monkeypatch):
     """Smoke test: the page must render (no exception) when every source
     is missing, and must not print a fabricated equity figure."""

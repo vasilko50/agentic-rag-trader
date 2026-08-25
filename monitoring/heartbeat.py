@@ -24,6 +24,8 @@ from pathlib import Path
 
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.common.config import ActorConfig
+from nautilus_trader.model.data import Bar, BarType
+from nautilus_trader.model.enums import PriceType
 from nautilus_trader.model.identifiers import Venue
 from nautilus_trader.model.objects import Currency
 
@@ -37,6 +39,24 @@ class PortfolioHeartbeatConfig(ActorConfig, frozen=True):
     stage: int = 1
     circuit_breaker_state_path: str = "./data/circuit_breaker_state.json"
 
+    # Bar types to watch for feed liveness. A silently dead data feed is
+    # the worst failure mode here: the node stays up, logs nothing, and
+    # simply never trades again. Recording the last bar per market makes
+    # it visible.
+    bar_types: list[str] = []
+
+    # Risk caps, mirrored from the strategy/RiskActor config purely so
+    # the dashboard can show utilization against them. Changing these
+    # does NOT change any limit that is actually enforced.
+    gross_leverage_cap: float = 4.0
+    margin_utilization_cap: float = 0.5
+    drawdown_limit_pct: float = 15.0
+
+    # Append-only equity log (JSON lines). The snapshot file overwrites
+    # itself, so without this there is no history to chart and no peak to
+    # measure drawdown against.
+    history_path: str = "./data/paper_equity_history.jsonl"
+
 
 class PortfolioHeartbeat(Actor):
     """Writes a live portfolio snapshot to JSON every ``interval_secs``."""
@@ -45,9 +65,16 @@ class PortfolioHeartbeat(Actor):
 
     def on_start(self) -> None:
         self._path = Path(self.config.path)
+        self._history_path = Path(self.config.history_path)
         self._venue = Venue(self.config.venue)
         self._currency = Currency.from_str(self.config.quote_currency)
         self._started_at = datetime.now(timezone.utc)
+        self._last_bar: dict[str, str] = {}
+        self._peak_equity: float | None = self._peak_from_history()
+
+        for bar_type_str in self.config.bar_types:
+            self.subscribe_bars(BarType.from_str(bar_type_str))
+
         self.clock.set_timer(
             name=self._TIMER,
             interval=self._interval(),
@@ -61,10 +88,91 @@ class PortfolioHeartbeat(Actor):
         except Exception:  # timer may already be gone on a hard stop
             pass
 
+    def on_bar(self, bar: Bar) -> None:
+        """Feed liveness only — this actor never trades on bars."""
+        self._last_bar[str(bar.bar_type)] = datetime.fromtimestamp(
+            bar.ts_event / 1e9, tz=timezone.utc
+        ).isoformat()
+
     def _interval(self):
         from datetime import timedelta
 
         return timedelta(seconds=self.config.interval_secs)
+
+    def _peak_from_history(self) -> float | None:
+        """Highest equity ever logged — the drawdown reference. Survives
+        restarts, which an in-memory high-water mark would not."""
+        if not self._history_path.exists():
+            return None
+        peak = None
+        try:
+            with self._history_path.open("r", encoding="utf-8") as handle:
+                for line in handle:
+                    try:
+                        equity = json.loads(line).get("equity")
+                    except json.JSONDecodeError:
+                        continue  # tolerate a torn last line
+                    if equity is not None and (peak is None or equity > peak):
+                        peak = float(equity)
+        except OSError:
+            return None
+        return peak
+
+    def _append_history(self, now: datetime, equity: float | None) -> None:
+        if equity is None:
+            return  # never log a fabricated point
+        if self._peak_equity is None or equity > self._peak_equity:
+            self._peak_equity = equity
+        try:
+            self._history_path.parent.mkdir(parents=True, exist_ok=True)
+            with self._history_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"ts": now.isoformat(), "equity": equity}) + "\n")
+        except OSError:
+            pass  # history is diagnostic; never break the node over it
+
+    def _risk_utilization(self, equity: float | None, margins: dict[str, float] | None) -> dict:
+        """Utilization against the caps, as fractions of the cap (1.0 =
+        at the limit). None wherever the input is unknown — an unreadable
+        equity must not render as 0% utilization, which would look safe.
+        """
+        out: dict[str, object] = {
+            "gross_leverage_cap": self.config.gross_leverage_cap,
+            "margin_utilization_cap": self.config.margin_utilization_cap,
+            "drawdown_limit_pct": self.config.drawdown_limit_pct,
+            "gross_notional": None,
+            "gross_leverage": None,
+            "margin_utilization": None,
+            "peak_equity": self._peak_equity,
+            "drawdown_pct": None,
+        }
+
+        gross = 0.0
+        priced_all = True
+        for position in self.cache.positions_open():
+            instrument = self.cache.instrument(position.instrument_id)
+            price = self.cache.price(position.instrument_id, PriceType.LAST)
+            if instrument is None or price is None:
+                priced_all = False
+                continue
+            multiplier = float(instrument.multiplier)
+            gross += abs(float(position.quantity)) * float(price) * multiplier
+        if priced_all:
+            out["gross_notional"] = gross
+            if equity:
+                out["gross_leverage"] = gross / equity
+
+        if margins and equity:
+            # Only the quote-currency leg: mixing currencies without a
+            # rate would be exactly the silent error the FX work removed.
+            margin_quote = margins.get(self.config.quote_currency)
+            if margin_quote is not None:
+                out["margin_utilization"] = margin_quote / equity
+
+        if equity and self._peak_equity:
+            out["drawdown_pct"] = max(
+                0.0, (self._peak_equity - equity) / self._peak_equity * 100.0
+            )
+        return out
 
     def _balances(self, account) -> tuple[dict[str, float], float | None]:
         """Per-currency totals plus their sum converted to quote_currency.
@@ -109,14 +217,25 @@ class PortfolioHeartbeat(Actor):
             "equity": None,
             "margin_used": None,
             "positions": [],
+            # Per-bar-type last event time; the dashboard turns this into
+            # a feed-liveness panel.
+            "watched_bar_types": list(self.config.bar_types),
+            "last_bar": dict(self._last_bar),
+            "risk": {},
         }
 
+        equity = None
+        margins = None
         if account is not None:
             payload["account_id"] = str(account.id)
             balances, equity = self._balances(account)
+            margins = self._margin_used(account)
             payload["balances"] = balances
             payload["equity"] = equity
-            payload["margin_used"] = self._margin_used(account)
+            payload["margin_used"] = margins
+
+        self._append_history(now, equity)
+        payload["risk"] = self._risk_utilization(equity, margins)
 
         for position in self.cache.positions_open():
             payload["positions"].append({

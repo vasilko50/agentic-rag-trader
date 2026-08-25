@@ -149,6 +149,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--audit-db", default="./data/paper_audit/paper.db")
     parser.add_argument("--heartbeat-path", default="./data/paper_heartbeat.json")
+    parser.add_argument("--equity-history-path", default="./data/paper_equity_history.jsonl")
     parser.add_argument("--gross-leverage-cap", type=float, default=4.0)
     parser.add_argument("--cluster-leverage-cap", type=float, default=2.0)
     parser.add_argument("--margin-utilization-cap", type=float, default=0.5)
@@ -293,6 +294,13 @@ def main() -> int:
         venue=str(ACCOUNT_VENUE),
         stage=args.stage,
         circuit_breaker_state_path=args.shared_circuit_breaker_path,
+        # Same bar types the strategies trade, so a dead feed shows up as
+        # a stale "last bar" per market instead of silence.
+        bar_types=bar_type_strs,
+        gross_leverage_cap=args.gross_leverage_cap,
+        margin_utilization_cap=args.margin_utilization_cap,
+        drawdown_limit_pct=args.drawdown_limit_pct,
+        history_path=args.equity_history_path,
     )))
 
     node.trader.add_actor(RiskActor(config=RiskActorConfig(

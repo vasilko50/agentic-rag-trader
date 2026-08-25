@@ -83,6 +83,105 @@ def render_status(heartbeat, cb_state, audit_db: str) -> None:
         st.warning(f"A heartbeat {age:.0f} másodperces — a node valószínűleg elakadt vagy leállt.")
 
 
+def render_alerts(alerts) -> None:
+    if not alerts:
+        st.success("Nincs aktív riasztás.")
+        return
+    for severity, message in alerts:
+        (st.error if severity == "error" else st.warning)(f"**Riasztás** — {message}")
+
+
+def render_risk_utilization(heartbeat) -> None:
+    """Utilization against the caps that are actually enforced. Anything
+    unknown stays N/A: a 0% next to a cap would read as 'safe'."""
+    st.header("Kockázati kihasználtság")
+    risk = (heartbeat or {}).get("risk") or {}
+    if not risk:
+        st.info("Nincs kockázati adat — a futó node heartbeatje szolgáltatja.")
+        return
+
+    col1, col2, col3, col4 = st.columns(4)
+
+    def _ratio(col, label, value, cap, fmt="{:.2f}"):
+        if value is None or not cap:
+            col.metric(label, "N/A")
+            col.caption(f"cap: {fmt.format(cap) if cap else 'N/A'}")
+            return
+        col.metric(label, fmt.format(value), f"{value / cap * 100:.0f}% a cap-ből",
+                   delta_color="inverse")
+        col.progress(min(1.0, value / cap))
+
+    _ratio(col1, "Gross leverage", risk.get("gross_leverage"), risk.get("gross_leverage_cap"))
+    _ratio(col2, "Margin kihasználtság", risk.get("margin_utilization"),
+           risk.get("margin_utilization_cap"))
+    _ratio(col3, "Drawdown %", risk.get("drawdown_pct"), risk.get("drawdown_limit_pct"),
+           fmt="{:.1f}")
+    with col4:
+        notional = risk.get("gross_notional")
+        st.metric("Bruttó notional", _fmt_money(notional,
+                  (heartbeat or {}).get("quote_currency", "USD")))
+        peak = risk.get("peak_equity")
+        st.caption(f"Equity csúcs: {_fmt_money(peak, (heartbeat or {}).get('quote_currency', 'USD'))}")
+
+
+def render_equity_chart(history: pd.DataFrame, quote: str) -> None:
+    st.header("Equity alakulása")
+    if history.empty:
+        st.info(
+            "Nincs equity-történet. A heartbeat actor 30 másodpercenként fűz hozzá egy pontot, "
+            "amint a számla olvasható."
+        )
+        return
+    fig = go.Figure(go.Scatter(x=history["ts"], y=history["equity"], mode="lines",
+                               name=f"Equity ({quote})"))
+    fig.update_layout(height=300, margin=dict(l=10, r=10, t=10, b=10),
+                      yaxis_title=quote, xaxis_title="UTC")
+    st.plotly_chart(fig, width="stretch")
+    first, last = history["equity"].iloc[0], history["equity"].iloc[-1]
+    col1, col2, col3 = st.columns(3)
+    col1.metric("Kezdő", _fmt_money(first, quote))
+    col2.metric("Jelenlegi", _fmt_money(last, quote), f"{last - first:+,.2f}")
+    col3.metric("Mintapontok", f"{len(history):,}")
+
+
+def render_data_feeds(heartbeat) -> None:
+    """A silently dead feed is the worst failure mode: the node stays up
+    and simply never trades again. This panel makes it visible."""
+    st.header("Adatfeed életjelek")
+    if not heartbeat:
+        st.info("Nincs heartbeat — a feed állapota nem ismert.")
+        return
+    watched = heartbeat.get("watched_bar_types") or []
+    if not watched:
+        st.warning("A heartbeat nem figyel egyetlen bar típust sem.")
+        return
+
+    last_bar = heartbeat.get("last_bar") or {}
+    now = datetime.now(timezone.utc)
+    rows = []
+    for bar_type in watched:
+        stamp = last_bar.get(bar_type)
+        if not stamp:
+            rows.append({"piac": bar_type.split("-")[0], "utolsó bar": "—",
+                         "eltelt": "még nem jött", "állapot": "⚪ vár"})
+            continue
+        seen = datetime.fromisoformat(stamp)
+        if seen.tzinfo is None:
+            seen = seen.replace(tzinfo=timezone.utc)
+        hours = (now - seen).total_seconds() / 3600
+        rows.append({
+            "piac": bar_type.split("-")[0],
+            "utolsó bar": seen.strftime("%Y-%m-%d %H:%M UTC"),
+            "eltelt": f"{hours:.1f} óra",
+            "állapot": "🟢 friss" if hours * 3600 <= ds.BAR_STALE_SECS else "🔴 elavult",
+        })
+    st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+    st.caption(
+        "Napi bároknál a 36 óránál régebbi utolsó bar valószínűleg halott feedet jelent "
+        "(hétvége/ünnep esetén normális lehet)."
+    )
+
+
 def render_portfolio(heartbeat) -> None:
     st.header("Portfólió")
     if heartbeat is None:
@@ -221,7 +320,7 @@ def render_llm_panel(telemetry: pd.DataFrame) -> None:
 
 
 @st.fragment(run_every=REFRESH_SECS)
-def render_body(audit_db: str, hb_path: str, days: int) -> None:
+def render_body(audit_db: str, hb_path: str, days: int, history_path: str) -> None:
     """Everything that needs refreshing lives in one fragment — the old
     implementation slept 5s in the main thread and called st.rerun(),
     which blocked rendering on every cycle."""
@@ -234,9 +333,20 @@ def render_body(audit_db: str, hb_path: str, days: int) -> None:
     fallbacks = ds.load_fallback_events(audit_db, days)
     telemetry = ds.load_llm_telemetry(audit_db, days)
 
+    render_alerts(ds.build_alerts(heartbeat, cb_state))
+    st.divider()
     render_status(heartbeat, cb_state, audit_db)
     st.divider()
     render_portfolio(heartbeat)
+    st.divider()
+    render_risk_utilization(heartbeat)
+    st.divider()
+    render_equity_chart(
+        ds.load_equity_history(history_path),
+        (heartbeat or {}).get("quote_currency", "USD"),
+    )
+    st.divider()
+    render_data_feeds(heartbeat)
     st.divider()
     render_decision_funnel(verdicts, fallbacks, decisions)
     st.divider()
@@ -255,6 +365,7 @@ def main() -> None:
 
     audit_db = st.sidebar.text_input("Audit DB", value=ds.audit_db_path())
     hb_path = st.sidebar.text_input("Heartbeat JSON", value=ds.heartbeat_path())
+    history_path = st.sidebar.text_input("Equity történet", value=ds.equity_history_path())
     days = st.sidebar.slider("Időszak (nap)", 1, 90, 7)
     if st.sidebar.button("🔄 Frissítés most"):
         st.rerun()
@@ -263,7 +374,7 @@ def main() -> None:
         "(a Nautilus Cache nem olvasható kívülről); a döntések a közös audit DB-ből."
     )
 
-    render_body(audit_db, hb_path, days)
+    render_body(audit_db, hb_path, days, history_path)
 
 
 if __name__ == "__main__":
