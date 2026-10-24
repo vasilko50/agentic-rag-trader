@@ -6,6 +6,28 @@ A fully automated trading system using Interactive Brokers API with an Agentic R
 
 **This system trades real money. Use at your own risk. Always start with paper trading and thoroughly test before going live.**
 
+## Current state (2026-10)
+
+Parts of this README below describe the original pre-NautilusTrader
+design (`ib_layer/`, `risk_engine/`, ...) and are out of date. What the
+system is now:
+
+- **Execution**: NautilusTrader with the Interactive Brokers adapter;
+  `DonchianTrendStrategy` (26 CME futures, Donchian 55/20) on a paper
+  account via `runners/run_paper.py`, behind the hard risk engine,
+  portfolio drawdown halt, notional caps and margin gate.
+- **Research**: a pandas-only harness in `research/` and a
+  pre-registration workflow — specs committed before they run, a trial
+  ledger, deflated Sharpe, a one-time 2025-26 holdout. Start with
+  [docs/RESEARCH_WORKFLOW.md](docs/RESEARCH_WORKFLOW.md); pre-registrations
+  and results live in `docs/research/`.
+- **LLM roles** (none of them can place or size an order on its own):
+  the trade reviewer (`agentic/reviewer.py`, staged rollout), a research
+  assistant that drafts hypotheses for human review
+  (`runners/propose_hypotheses.py`), a deterministic event-risk calendar
+  the reviewer reads (`risk/event_calendar.py`), and a daily summary of
+  what the node did and what looks wrong (`monitoring/daily_summary.py`).
+
 ## Features
 
 - **Hard Risk Engine**: Non-negotiable risk limits that cannot be overridden
