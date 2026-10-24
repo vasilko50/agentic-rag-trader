@@ -1,0 +1,44 @@
+{
+ "id": "holdout_2025_2026",
+ "status": "no_red_flag",
+ "provenance": {
+  "tracked": true,
+  "clean": true,
+  "commit": "accfa8b170a025999becbaffeb6586bbb7dfb934",
+  "committed_at": "2026-10-24T15:25:49+02:00"
+ },
+ "candidates": {
+  "trend_v2": {
+   "status": "failed",
+   "return": -0.027398590072033602,
+   "sharpe": -0.11400727616130601,
+   "max_drawdown": -0.12505473130073108,
+   "main_matches": true,
+   "red_flag": false
+  },
+  "carry": {
+   "status": "failed",
+   "return": 0.0011743844407425819,
+   "sharpe": 0.04481065241355188,
+   "max_drawdown": -0.07269190195566033,
+   "main_matches": true,
+   "red_flag": false
+  },
+  "trend_v2_carry": {
+   "status": "informational",
+   "return": -0.02921215788078335,
+   "sharpe": -0.16644976910578385,
+   "max_drawdown": -0.1222358042395616,
+   "main_matches": true,
+   "red_flag": false
+  },
+  "donchian_55_20_baseline": {
+   "status": "failed",
+   "return": -0.2233781111336327,
+   "sharpe": -0.7999893960333736,
+   "max_drawdown": -0.3100168173379907,
+   "main_matches": true,
+   "red_flag": true
+  }
+ }
+}
