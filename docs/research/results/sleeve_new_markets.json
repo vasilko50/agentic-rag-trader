@@ -1,0 +1,53 @@
+{
+ "id": "sleeve_new_markets",
+ "status": "failed",
+ "provenance": {
+  "tracked": true,
+  "clean": true,
+  "commit": "0ae9e90a5543655412e4d989c63450a041e4b24a",
+  "committed_at": "2026-10-24T17:08:36+02:00"
+ },
+ "candidate": "trend_v2_new_markets",
+ "benchmark": {
+  "sharpe": 0.7635709454083857,
+  "cagr": 0.07347184791133188,
+  "annual_vol": 0.10019234578027252,
+  "max_drawdown": -0.20855246549582662,
+  "ret_2022": -0.1687257483472553
+ },
+ "blends": {
+  "0.2": {
+   "sharpe": 0.7678151634154075,
+   "cagr": 0.06125440754605793,
+   "annual_vol": 0.08247179268250589,
+   "max_drawdown": -0.15407633768417317,
+   "ret_2022": -0.12578919943476996
+  },
+  "0.3": {
+   "sharpe": 0.7440491766827054,
+   "cagr": 0.05486562181369248,
+   "annual_vol": 0.0762485318798353,
+   "max_drawdown": -0.13222920882776756,
+   "ret_2022": -0.10415326717418116
+  }
+ },
+ "criteria": [
+  {
+   "criterion": "Blend Sharpe >= 60/40 Sharpe + 0.05",
+   "actual": 0.004244218007021794,
+   "passed": false
+  },
+  {
+   "criterion": "Blend max drawdown no worse than 60/40",
+   "actual": -0.05447612781165345,
+   "passed": true
+  }
+ ],
+ "candidate_stats": {
+  "sharpe": 0.10260202116790514,
+  "cagr": 0.005271725693189566,
+  "annual_vol": 0.10330798552737072,
+  "max_drawdown": -0.2299092537057067,
+  "ret_2022": 0.048595158921258985
+ }
+}
