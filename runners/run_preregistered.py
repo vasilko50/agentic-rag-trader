@@ -67,8 +67,11 @@ def run_strategy(spec: dict, doc: Path, prov: dict) -> tuple[str, dict, list[str
     P.save_daily(spec["id"], result)
 
     status = "passed" if ev["passed"] else "failed"
+    # A spec that depends on others (the combination) is a deployment
+    # candidate only if they all passed; otherwise it's informational
+    # whatever its own criteria say.
     blocked_by = [d for d in spec.get("deployable_requires", []) if ledger.status_of(d) != "passed"]
-    if status == "passed" and blocked_by:
+    if blocked_by:
         status = "informational"
 
     comparisons = {}
@@ -85,7 +88,8 @@ def run_strategy(spec: dict, doc: Path, prov: dict) -> tuple[str, dict, list[str
     s = ev["summary"]
     lines = _header(spec, doc, prov, status)
     if blocked_by:
-        lines += [f"Criteria met, but deployment requires {blocked_by} to have passed — recorded as informational.", ""]
+        lines += [f"Deployment requires {blocked_by} to have passed, and they did not — recorded as informational. "
+                  f"Its own criteria: {'all met' if ev['passed'] else 'not all met'}.", ""]
     lines += ["## Pre-registered criteria", ""] + _criteria_table(ev["criteria"]) + [""]
     lines += [
         "## Headline numbers", "",
