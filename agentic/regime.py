@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from dataclasses import dataclass
 from loguru import logger
 
+from agentic.llm_client import http_client
 from core.enums import MarketRegime
 
 try:
@@ -46,7 +47,8 @@ class RegimeDetector:
         self.cached_regime: Optional[RegimeDetection] = None
 
         if OPENAI_AVAILABLE:
-            self.client = AsyncOpenAI(api_key=api_key) if api_key else None
+            # Explicit transport — see agentic/llm_client.http_client.
+            self.client = AsyncOpenAI(api_key=api_key, http_client=http_client(async_=True)) if api_key else None
         else:
             self.client = None
             logger.warning("OpenAI not available - regime detector will use simple heuristics")

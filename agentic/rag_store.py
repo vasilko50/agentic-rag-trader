@@ -85,7 +85,9 @@ class RAGStore:
         # support the embedding endpoint.
         if OPENAI_AVAILABLE and self.api_key:
             try:
-                self.openai_client = OpenAI(api_key=self.api_key)
+                # Explicit transport — see agentic/llm_client.http_client.
+                from agentic.llm_client import http_client
+                self.openai_client = OpenAI(api_key=self.api_key, http_client=http_client())
                 logger.info("RAG store using official OpenAI API for embeddings")
             except Exception as e:
                 logger.warning(f"Failed to initialize OpenAI client for RAG store: {e} - embeddings will be mocked")

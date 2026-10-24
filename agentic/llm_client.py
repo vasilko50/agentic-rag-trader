@@ -25,6 +25,23 @@ class LLMError(RuntimeError):
     """The model couldn't be reached or didn't return a JSON object."""
 
 
+def http_client(async_: bool = False, timeout: float = 60.0):
+    """An explicit ``httpx`` client for every OpenAI SDK client in this repo.
+
+    Why not the SDK's default transport: this venv has ``pip_system_certs``
+    installed, whose ``.pth`` hook replaces ``ssl.SSLContext`` with pip's
+    vendored truststore class at interpreter start. The openai 3.x SDK's
+    default ``httpx2``/``httpcore2`` transport then recurses forever in
+    ``SSLContext.verify_mode`` and every call surfaces as an opaque
+    "Connection error." — the LLM reviewer silently fell back to the
+    rule engine on every call. Plain ``httpx`` handles the injected
+    context fine (verified against the RouteLLM endpoint).
+    """
+    import httpx
+
+    return httpx.AsyncClient(timeout=timeout) if async_ else httpx.Client(timeout=timeout)
+
+
 class JsonLLM(Protocol):
     model: str
 
@@ -52,7 +69,8 @@ class OpenAICompatibleClient:
         key = api_key or os.getenv("OPENAI_API_KEY")
         if not key:
             raise LLMError("no API key (set OPENAI_API_KEY)")
-        kwargs: dict[str, Any] = {"api_key": key, "timeout": timeout_seconds}
+        kwargs: dict[str, Any] = {"api_key": key, "timeout": timeout_seconds,
+                                  "http_client": http_client(async_=False, timeout=timeout_seconds)}
         if base_url or os.getenv("OPENAI_API_BASE_URL"):
             kwargs["base_url"] = base_url or os.getenv("OPENAI_API_BASE_URL")
         self._client = OpenAI(**kwargs)

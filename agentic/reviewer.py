@@ -30,6 +30,7 @@ except ImportError:
 from core.types import AgentVerdict, TradeIntent
 from agentic.context import ContextBuilder
 from agentic.fallback import FallbackRuleEngine
+from agentic.llm_client import http_client
 from agentic.verdict import InvalidAgentResponse, parse_llm_response
 
 
@@ -94,7 +95,12 @@ class AgenticReviewer:
         if llm_provider == "openai":
             if OPENAI_AVAILABLE and self.api_key:
                 try:
-                    client_kwargs: Dict[str, Any] = {"api_key": self.api_key}
+                    client_kwargs: Dict[str, Any] = {
+                        "api_key": self.api_key,
+                        # See agentic/llm_client.http_client: the SDK's
+                        # default transport fails every call in this venv.
+                        "http_client": http_client(async_=True, timeout=self.timeout_seconds + 5),
+                    }
                     if self.api_base_url:
                         client_kwargs["base_url"] = self.api_base_url
                         logger.info(f"Using custom API endpoint: {self.api_base_url}")
