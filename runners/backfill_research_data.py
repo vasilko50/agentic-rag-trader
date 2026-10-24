@@ -53,7 +53,16 @@ load_dotenv()
 import databento as db
 from loguru import logger
 
+from core.futures_specs import RESEARCH_DATASETS
+
 DATASET = "GLBX.MDP3"
+# Earliest available day per dataset; requests are clamped to it (the
+# cache file keeps the period's name so research/data.py finds it).
+DATASET_STARTS = {"GLBX.MDP3": "2010-06-06", "IFUS.IMPACT": "2018-12-23"}
+
+
+def dataset_of(root: str) -> str:
+    return RESEARCH_DATASETS.get(root, DATASET)
 
 TRADED_ROOTS = [
     "CL", "NG", "GC", "HG", "6E", "6J", "ZC", "ZN",
@@ -71,17 +80,21 @@ def cache_path(cache_dir: Path, symbol: str, period: tuple[str, str]) -> Path:
     return cache_dir / f"{symbol}_{period[0]}_{period[1]}.parquet"
 
 
-def fetch(client: db.Historical, symbol: str, period: tuple[str, str], cache_dir: Path) -> pd.DataFrame:
+def fetch(client: db.Historical, symbol: str, period: tuple[str, str], cache_dir: Path,
+          dataset: str = DATASET) -> pd.DataFrame:
     path = cache_path(cache_dir, symbol, period)
     if path.exists():
         logger.info(f"Reusing cached pull: {path.name}")
         return pd.read_parquet(path)
     logger.info(f"Fetching {symbol} {period[0]} -> {period[1]}")
+    start = max(period[0], DATASET_STARTS.get(dataset, period[0]))
+    if start >= period[1]:
+        return pd.DataFrame()
     df = client.timeseries.get_range(
-        dataset=DATASET,
+        dataset=dataset,
         symbols=[symbol],
         schema="ohlcv-1d",
-        start=period[0],
+        start=start,
         end=period[1],
         stype_in="continuous",
     ).to_df()
@@ -92,7 +105,8 @@ def fetch(client: db.Historical, symbol: str, period: tuple[str, str], cache_dir
 
 
 def resolve_symbology(
-    client: db.Historical, root: str, frames: list[pd.DataFrame], out_dir: Path
+    client: db.Historical, root: str, frames: list[pd.DataFrame], out_dir: Path,
+    dataset: str = DATASET,
 ) -> Path:
     """instrument_id -> raw_symbol with validity intervals, one call per
     root over the full date span. Saved as JSON; research/data.py reads
@@ -111,7 +125,7 @@ def resolve_symbology(
     for i in range(0, len(ids), 500):
         batch = [str(x) for x in ids[i:i + 500]]
         result = client.symbology.resolve(
-            dataset=DATASET,
+            dataset=dataset,
             symbols=batch,
             stype_in="instrument_id",
             stype_out="raw_symbol",
@@ -148,7 +162,7 @@ def main() -> int:
         for rank in (0, 1):
             for period in periods:
                 try:
-                    df = fetch(client, f"{root}.v.{rank}", period, cache_dir)
+                    df = fetch(client, f"{root}.v.{rank}", period, cache_dir, dataset_of(root))
                 except Exception as e:
                     logger.error(f"[{root}.v.{rank}] {period}: {e}")
                     failed.append(f"{root}.v.{rank} {period}")
@@ -159,7 +173,7 @@ def main() -> int:
                 frames.append(df)
         if frames:
             try:
-                resolve_symbology(client, root, frames, cache_dir)
+                resolve_symbology(client, root, frames, cache_dir, dataset_of(root))
             except Exception as e:
                 logger.error(f"[{root}] symbology: {e}")
                 failed.append(f"{root} symbology")

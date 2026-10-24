@@ -55,6 +55,12 @@ TRADED_ROOTS = [
     "RB", "HO", "SI", "PL", "ZS", "ZW", "ZM", "LE",
     "ZB", "ZF", "ZT", "6A", "6B", "6C", "6S", "RTY", "YM", "NKD",
 ]
+# Markets no test touched before docs/research/prereg/trend_v2_new_markets.md
+# (core/futures_specs.RESEARCH_SPECS). ICE softs only have data from 2019.
+NEW_ROOTS = ["NQ", "EMD", "UB", "TN", "6N", "6M", "PA", "KE", "ZL", "HE", "KC", "SB", "CC", "CT"]
+ALLOWED_ROOTS = TRADED_ROOTS + NEW_ROOTS
+NEW_MARKETS_DATASET = "glbx_ifus_new_markets_2010_2026"
+DATASETS = {ledger.MAIN_DATASET, NEW_MARKETS_DATASET}
 MAIN_END = "2024-12-30"
 HOLDOUT_START = "2025-01-02"
 HOLDOUT_END = "2026-09-30"
@@ -132,8 +138,15 @@ def validate_spec(spec: dict[str, Any]) -> None:
     if kind in {"portfolio", "legacy_donchian"}:
         universe = spec.get("universe", "all")
         if universe != "all":
-            if not isinstance(universe, list) or not universe or any(u not in TRADED_ROOTS for u in universe):
-                raise SpecError(f"universe must be 'all' or a subset of {TRADED_ROOTS}")
+            if not isinstance(universe, list) or not universe or any(u not in ALLOWED_ROOTS for u in universe):
+                raise SpecError(f"universe must be 'all' or a subset of {ALLOWED_ROOTS}")
+        if spec.get("data_span", "main") not in ("main", "full"):
+            raise SpecError("data_span must be 'main' (through 2024) or 'full' (through 2026-09-30)")
+        if spec.get("dataset", ledger.MAIN_DATASET) not in DATASETS:
+            raise SpecError(f"dataset must be one of {sorted(DATASETS)}")
+        if spec.get("data_span") == "full" and spec.get("dataset") != NEW_MARKETS_DATASET:
+            # The main universe's 2025-26 data is the one-time holdout.
+            raise SpecError("data_span 'full' is only allowed on the new-markets dataset")
         _criteria(spec.get("criteria"))
 
     if kind == "portfolio":
@@ -172,8 +185,11 @@ def validate_spec(spec: dict[str, Any]) -> None:
             raise SpecError(f"event_veto.policy must be one of {sorted(EVENT_VETO_POLICIES)}")
 
     if kind == "sleeve":
-        if not isinstance(spec.get("candidate_order"), list) or not spec["candidate_order"]:
-            raise SpecError("sleeve spec needs candidate_order")
+        has_order = isinstance(spec.get("candidate_order"), list) and spec["candidate_order"]
+        if not has_order and not isinstance(spec.get("candidate"), str):
+            raise SpecError("sleeve spec needs candidate_order or a fixed candidate")
+        if spec.get("data_span", "main") not in ("main", "full"):
+            raise SpecError("data_span must be 'main' or 'full'")
         bench = spec.get("benchmark")
         if not isinstance(bench, dict) or not math.isclose(sum(bench.values()), 1.0, abs_tol=1e-9):
             raise SpecError("benchmark weights must sum to 1")
@@ -214,6 +230,18 @@ def universe_of(spec: dict[str, Any]) -> list[str]:
     return list(TRADED_ROOTS) if u == "all" else list(u)
 
 
+def uses_full_span(spec: dict[str, Any]) -> bool:
+    return spec.get("data_span", "main") == "full"
+
+
+def eval_end(spec: dict[str, Any]) -> str:
+    return HOLDOUT_END if uses_full_span(spec) else MAIN_END
+
+
+def dataset_of(spec: dict[str, Any]) -> str:
+    return spec.get("dataset", ledger.MAIN_DATASET)
+
+
 def portfolio_config(spec: dict[str, Any], **overrides) -> PortfolioConfig:
     cfg = PortfolioConfig(trade_start=spec.get("period", {}).get("trade_start", "2011-07-01"))
     cfg = replace(cfg, **(spec.get("portfolio") or {}))
@@ -237,7 +265,9 @@ def _event_veto(spec: dict[str, Any], panels: dict[str, pd.DataFrame]) -> pd.Dat
     return veto_frame(index, list(panels), veto["policy"])
 
 
-def run_portfolio(spec: dict[str, Any], include_holdout: bool = False, **cfg_overrides) -> SimulationResult:
+def run_portfolio(spec: dict[str, Any], include_holdout: bool | None = None, **cfg_overrides) -> SimulationResult:
+    if include_holdout is None:
+        include_holdout = uses_full_span(spec)
     panels = load_panels(universe_of(spec), include_holdout=include_holdout)
     forecast, fdm = build_forecast(spec, panels)
     end = HOLDOUT_END if include_holdout else MAIN_END
@@ -247,7 +277,9 @@ def run_portfolio(spec: dict[str, Any], include_holdout: bool = False, **cfg_ove
     return result
 
 
-def run_legacy(spec: dict[str, Any], include_holdout: bool = False, **cfg_overrides) -> SimulationResult:
+def run_legacy(spec: dict[str, Any], include_holdout: bool | None = None, **cfg_overrides) -> SimulationResult:
+    if include_holdout is None:
+        include_holdout = uses_full_span(spec)
     panels = load_panels(universe_of(spec), include_holdout=include_holdout)
     params = dict(spec.get("legacy") or {})
     params.update(cfg_overrides)
@@ -259,7 +291,7 @@ def run_legacy(spec: dict[str, Any], include_holdout: bool = False, **cfg_overri
     return simulate_legacy_donchian(panels, cfg)
 
 
-def run_any(spec: dict[str, Any], include_holdout: bool = False, **cfg_overrides) -> SimulationResult:
+def run_any(spec: dict[str, Any], include_holdout: bool | None = None, **cfg_overrides) -> SimulationResult:
     if spec["kind"] == "portfolio":
         return run_portfolio(spec, include_holdout, **cfg_overrides)
     if spec["kind"] == "legacy_donchian":
@@ -292,7 +324,10 @@ def evaluate_strategy(spec: dict[str, Any], result: SimulationResult, start: str
             summary["sharpe"] - max(known) if len(known) == len(deps) else float("nan")
         )
     passed, rows = evaluate(_criteria(spec["criteria"]), summary, windows, extra)
-    return {"summary": summary, "windows": windows, "criteria": rows, "passed": passed,
+    # Full-span specs: the 2025-26 stretch is reported as a sixth window
+    # but does not count toward windows_positive (same bar as trend_v2).
+    extra_windows = window_pnl(result.daily["equity"], [(MAIN_END, HOLDOUT_END)]) if uses_full_span(spec) else []
+    return {"summary": summary, "windows": windows, "extra_windows": extra_windows, "criteria": rows, "passed": passed,
             "yearly": {int(k): float(v) for k, v in yearly_returns(ret).items()}}
 
 
@@ -334,6 +369,7 @@ def load_daily(test_id: str) -> pd.DataFrame:
 
 
 def deflation(returns: pd.Series, dataset: str = ledger.MAIN_DATASET) -> dict[str, Any]:
+    """Trial count and Sharpe dispersion from the ledger for ``dataset``."""
     n, std = ledger.trial_stats(dataset)
     n += 1  # this run
     return {"n_trials": n, "trial_sharpe_std": std,

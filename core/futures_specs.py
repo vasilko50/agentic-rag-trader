@@ -81,6 +81,10 @@ TICK_VALUE_USD: dict[str, float] = {
     "ZF": 7.8125, "ZT": 7.8125, "6A": 5.0, "6B": 6.25, "6C": 5.0, "6S": 6.25,
     "RTY": 5.0, "YM": 5.0, "NKD": 25.0,
     "ES": 12.5,
+    # Research-only markets (RESEARCH_SPECS below).
+    "NQ": 5.0, "EMD": 10.0, "UB": 31.25, "TN": 15.625, "6N": 5.0, "6M": 5.0,
+    "PA": 50.0, "KE": 12.5, "ZL": 6.0, "HE": 10.0,
+    "KC": 18.75, "SB": 11.2, "CC": 10.0, "CT": 5.0,
 }
 
 # Benchmark-only contracts: never traded by any strategy, used by the
@@ -88,4 +92,33 @@ TICK_VALUE_USD: dict[str, float] = {
 # docs/sleeve_and_holdout_preregistration.md).
 BENCHMARK_SPECS: dict[str, FuturesSpec] = {
     "ES": FuturesSpec(multiplier=50, price_precision=2, exchange="XCME", underlying="ES"),
+}
+
+# Research-only markets: never part of any test before
+# docs/research/prereg/trend_v2_new_markets.md, never traded live, so
+# deliberately NOT in FUTURES_SPECS (whose keys are the default symbol
+# list of the catalog backfill and the live runners). Multipliers are
+# dollars per 1.0 of the price as Databento quotes it, derived from each
+# product's Databento `definition` record on 2024-12-02
+# (unit_of_measure_qty, min_price_increment, quote unit) — e.g. ZL is
+# quoted in cents/lb on 60,000 lb, so $600 per cent and a $6.00 tick.
+RESEARCH_SPECS: dict[str, FuturesSpec] = {
+    "NQ": FuturesSpec(multiplier=20, price_precision=2, exchange="XCME", underlying="NQ"),          # $20 x index, tick 0.25 = $5
+    "EMD": FuturesSpec(multiplier=100, price_precision=2, exchange="XCME", underlying="EMD"),       # $100 x S&P 400, tick 0.10 = $10
+    "UB": FuturesSpec(multiplier=1_000, price_precision=5, exchange="XCBT", underlying="UB"),       # ultra bond, % of par, tick 1/32 = $31.25
+    "TN": FuturesSpec(multiplier=1_000, price_precision=6, exchange="XCBT", underlying="TN"),       # ultra 10y, tick 1/64 = $15.625
+    "6N": FuturesSpec(multiplier=100_000, price_precision=5, exchange="XCME", underlying="6N"),     # NZD, tick 0.00005 = $5
+    "6M": FuturesSpec(multiplier=500_000, price_precision=6, exchange="XCME", underlying="6M"),     # MXN, tick 0.00001 = $5
+    "PA": FuturesSpec(multiplier=100, price_precision=2, exchange="XNYM", underlying="PA"),         # palladium 100 oz, tick 0.50 = $50
+    "KE": FuturesSpec(multiplier=50, price_precision=2, exchange="XCBT", underlying="KE"),          # KC HRW wheat, cents/bu, tick $12.50
+    "ZL": FuturesSpec(multiplier=600, price_precision=2, exchange="XCBT", underlying="ZL"),         # soybean oil, cents/lb, tick $6.00
+    "HE": FuturesSpec(multiplier=400, price_precision=3, exchange="XCME", underlying="HE"),         # lean hogs, cents/lb, tick $10
+    # ICE Futures US (IFUS.IMPACT, history from 2018-12-23 only).
+    "KC": FuturesSpec(multiplier=375, price_precision=2, exchange="IFUS", underlying="KC"),         # coffee, cents/lb on 37,500 lb, tick 0.05 = $18.75
+    "SB": FuturesSpec(multiplier=1_120, price_precision=2, exchange="IFUS", underlying="SB"),       # sugar #11, cents/lb on 112,000 lb, tick $11.20
+    "CC": FuturesSpec(multiplier=10, price_precision=0, exchange="IFUS", underlying="CC"),          # cocoa, $/t on 10 t, tick $10
+    "CT": FuturesSpec(multiplier=500, price_precision=2, exchange="IFUS", underlying="CT"),         # cotton, cents/lb on 50,000 lb, tick $5
+}
+RESEARCH_DATASETS: dict[str, str] = {r: "GLBX.MDP3" for r in RESEARCH_SPECS} | {
+    "KC": "IFUS.IMPACT", "SB": "IFUS.IMPACT", "CC": "IFUS.IMPACT", "CT": "IFUS.IMPACT",
 }

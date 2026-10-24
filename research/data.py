@@ -49,7 +49,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from core.futures_specs import BENCHMARK_SPECS, FUTURES_SPECS
+from core.futures_specs import BENCHMARK_SPECS, FUTURES_SPECS, RESEARCH_SPECS
 
 RAW_DIR = Path("./data/databento_futures_raw")
 
@@ -120,7 +120,7 @@ def parse_month_idx(raw_symbol: str | None, root: str, asof: pd.Timestamp) -> fl
 
 
 def multiplier_of(root: str) -> float:
-    spec = FUTURES_SPECS.get(root) or BENCHMARK_SPECS.get(root)
+    spec = FUTURES_SPECS.get(root) or BENCHMARK_SPECS.get(root) or RESEARCH_SPECS.get(root)
     if spec is None:
         raise KeyError(f"No contract spec for {root}")
     return float(spec.multiplier)

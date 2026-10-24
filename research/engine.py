@@ -41,7 +41,24 @@ import pandas as pd
 from core.futures_specs import TICK_VALUE_USD
 from research.data import multiplier_of
 from research.rules import TRADING_DAYS_PER_YEAR
-from risk.notional_limits import CLUSTERS, cluster_of
+from risk.notional_limits import cluster_of
+
+# Research-only markets mapped into the live clusters, plus one cluster
+# the live 26 don't have. Kept here, not in risk/notional_limits.CLUSTERS,
+# so the live cap configuration is untouched; the original 26 resolve
+# exactly as before.
+EXTRA_CLUSTERS: dict[str, str] = {
+    "NQ": "Equity Index", "EMD": "Equity Index",
+    "UB": "Rates", "TN": "Rates",
+    "6N": "FX", "6M": "FX",
+    "PA": "Metals",
+    "KE": "Ags", "ZL": "Ags", "HE": "Ags",
+    "KC": "Softs", "SB": "Softs", "CC": "Softs", "CT": "Softs",
+}
+
+
+def research_cluster_of(root: str) -> str | None:
+    return cluster_of(root) or EXTRA_CLUSTERS.get(root)
 
 
 def cluster_equal_weights(roots: list[str]) -> dict[str, float]:
@@ -50,7 +67,7 @@ def cluster_equal_weights(roots: list[str]) -> dict[str, float]:
     indices. Markets outside the known clusters form their own group."""
     groups: dict[str, list[str]] = {}
     for root in roots:
-        groups.setdefault(cluster_of(root) or f"_solo_{root}", []).append(root)
+        groups.setdefault(research_cluster_of(root) or f"_solo_{root}", []).append(root)
     n_groups = len(groups)
     return {root: 1.0 / n_groups / len(members) for members in groups.values() for root in members}
 
@@ -178,9 +195,9 @@ def simulate(
     idm = idm_series(rets, w / w.sum() if w.sum() > 0 else w, cfg)
     fc = forecasts.reindex(index=index, columns=roots)
 
-    cluster_ids = [cluster_of(r) for r in roots]
+    cluster_ids = [research_cluster_of(r) for r in roots]
     cluster_masks = {
-        c: np.array([cid == c for cid in cluster_ids]) for c in CLUSTERS if any(cid == c for cid in cluster_ids)
+        c: np.array([cid == c for cid in cluster_ids]) for c in sorted({cid for cid in cluster_ids if cid})
     }
 
     veto = None

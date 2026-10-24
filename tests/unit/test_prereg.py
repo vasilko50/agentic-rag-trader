@@ -52,10 +52,19 @@ def test_committed_prereg_docs_parse(doc):
     ({"universe": ["CL", "BTC"]}, "universe"),
     ({"id": "Bad Id"}, "id must match"),
     ({"event_veto": {"policy": "vibes"}}, "event_veto.policy"),
+    ({"data_span": "full"}, "only allowed on the new-markets dataset"),
+    ({"data_span": "forever"}, "data_span"),
+    ({"dataset": "some_other_data"}, "dataset must be"),
 ])
 def test_validator_rejects(bad, message):
     with pytest.raises(P.SpecError, match=message):
         P.validate_spec(_spec(**bad))
+
+
+def test_new_markets_universe_and_full_span_are_accepted_together():
+    P.validate_spec(_spec(universe=["NQ", "KC"], data_span="full", dataset=P.NEW_MARKETS_DATASET))
+    assert P.eval_end(_spec(data_span="full")) == P.HOLDOUT_END
+    assert P.eval_end(_spec()) == P.MAIN_END
 
 
 def test_extract_spec_requires_exactly_one_block():
@@ -109,11 +118,12 @@ def synthetic(monkeypatch):
     return fake_load
 
 
-@pytest.mark.parametrize("doc_id", ["trend_v2", "carry", "trend_v2_carry", "donchian_55_20_baseline"])
+@pytest.mark.parametrize("doc_id", ["trend_v2", "carry", "trend_v2_carry", "donchian_55_20_baseline",
+                                    "trend_v2_new_markets"])
 def test_strategy_specs_run_end_to_end_on_synthetic_data(synthetic, doc_id):
     spec = P.load_spec(Path(f"docs/research/prereg/{doc_id}.md"))
     result = P.run_any(spec)
-    assert len(result.positions.columns) == 26
+    assert len(result.positions.columns) == len(P.universe_of(spec))
     assert (result.positions.loc[: "2011-06-30"] == 0).all().all()  # nothing before trade_start
     ev = P.evaluate_strategy(spec, result, "2011-07-01", P.MAIN_END)
     assert len(ev["windows"]) == 5

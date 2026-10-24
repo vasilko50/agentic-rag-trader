@@ -59,11 +59,12 @@ def _header(spec: dict, doc: Path, prov: dict, status: str) -> list[str]:
 
 def run_strategy(spec: dict, doc: Path, prov: dict) -> tuple[str, dict, list[str]]:
     start = spec.get("period", {}).get("trade_start", "2011-07-01")
+    end = P.eval_end(spec)
     result = P.run_any(spec)
-    ev = P.evaluate_strategy(spec, result, start, P.MAIN_END)
-    sens = P.sensitivity(spec, start, P.MAIN_END)
-    eq, ret, _ = P._trade_window(result, start, P.MAIN_END)
-    defl = P.deflation(ret)
+    ev = P.evaluate_strategy(spec, result, start, end)
+    sens = P.sensitivity(spec, start, end)
+    eq, ret, _ = P._trade_window(result, start, end)
+    defl = P.deflation(ret, P.dataset_of(spec))
     P.save_daily(spec["id"], result)
 
     status = "passed" if ev["passed"] else "failed"
@@ -75,13 +76,13 @@ def run_strategy(spec: dict, doc: Path, prov: dict) -> tuple[str, dict, list[str
         status = "informational"
 
     comparisons = {}
-    bench = P.benchmark_returns({"ES": 0.6, "ZN": 0.4})
+    bench = P.benchmark_returns({"ES": 0.6, "ZN": 0.4}, include_holdout=P.uses_full_span(spec))
     comparisons["corr_with_60_40_proxy"] = P.corr_with(ret, bench)
     for other in spec.get("compare_with", []):
         try:
             od = P.load_daily(other)
             comparisons[f"corr_with_{other}"] = P.corr_with(ret, od["return"])
-            comparisons[f"sharpe_of_{other}_same_window"] = sharpe(od["return"][(od.index >= start) & (od.index <= P.MAIN_END)])
+            comparisons[f"sharpe_of_{other}_same_window"] = sharpe(od["return"][(od.index >= start) & (od.index <= end)])
         except FileNotFoundError:
             comparisons[f"corr_with_{other}"] = None
 
@@ -110,6 +111,8 @@ def run_strategy(spec: dict, doc: Path, prov: dict) -> tuple[str, dict, list[str
     ]
     for w in ev["windows"]:
         lines.append(f"| {w['start']} → {w['end']} | ${w['pnl']:,.0f} | {P.fmt(w['return'], pct=True)} |")
+    for w in ev.get("extra_windows", []):
+        lines.append(f"| {w['start']} → {w['end']} (reported, not counted) | ${w['pnl']:,.0f} | {P.fmt(w['return'], pct=True)} |")
     lines += ["", "## Yearly returns", "", "| Year | Return |", "|---|---|"]
     lines += [f"| {y} | {P.fmt(v, pct=True)} |" for y, v in ev["yearly"].items()]
     conc = s.get("concentration", {})
@@ -151,13 +154,19 @@ def run_strategy(spec: dict, doc: Path, prov: dict) -> tuple[str, dict, list[str
 
 def run_sleeve(spec: dict, doc: Path, prov: dict) -> tuple[str, dict, list[str]]:
     start = spec.get("period", {}).get("trade_start", "2011-07-01")
-    candidate = next((c for c in spec["candidate_order"] if ledger.status_of(c) == "passed"), None)
-    informational = candidate is None
-    if candidate is None:
-        candidate = spec["fallback_candidate"]
+    end = P.eval_end(spec)
+    if spec.get("candidate"):
+        # Fixed candidate: the sleeve hypothesis itself is what's tested,
+        # so the candidate's standalone status doesn't gate it.
+        candidate, informational = spec["candidate"], False
+    else:
+        candidate = next((c for c in spec["candidate_order"] if ledger.status_of(c) == "passed"), None)
+        informational = candidate is None
+        if candidate is None:
+            candidate = spec["fallback_candidate"]
     cand = P.load_daily(candidate)["return"]
-    bench = P.benchmark_returns(spec["benchmark"])
-    idx = cand.index[(cand.index >= start) & (cand.index <= P.MAIN_END)]
+    bench = P.benchmark_returns(spec["benchmark"], include_holdout=P.uses_full_span(spec))
+    idx = cand.index[(cand.index >= start) & (cand.index <= pd.Timestamp(end))]
     cand, bench = cand.reindex(idx).fillna(0.0), bench.reindex(idx).fillna(0.0)
 
     def stats(r: pd.Series) -> dict:
@@ -287,7 +296,7 @@ def main() -> int:
     sharpe_val = payload.get("summary", {}).get("sharpe")
     ledger.append({
         "id": spec["id"], "kind": spec["kind"], "status": status, "doc": args.doc.as_posix(),
-        "commit": prov["commit"], "dataset": ledger.MAIN_DATASET if spec["kind"] in {"portfolio", "legacy_donchian"} else "derived",
+        "commit": prov["commit"], "dataset": P.dataset_of(spec) if spec["kind"] in {"portfolio", "legacy_donchian"} else "derived",
         "sharpe": None if sharpe_val is None or np.isnan(sharpe_val) else round(float(sharpe_val), 4),
         "rerun": is_rerun,
     })
