@@ -119,6 +119,30 @@ def test_panel_roll_day_return_uses_incoming_contracts_previous_close(tmp_path):
     assert panel["adj_close"].iloc[-1] / panel["adj_close"].iloc[-2] == pytest.approx(13.2 / 12.0)
 
 
+def test_panel_keeps_main_publisher_and_drops_bad_prints(tmp_path):
+    # ICE-style file: a second, low-volume publisher with 0.0 prints, and
+    # one bad print (close 0, low 0) on the main feed itself.
+    rows = [
+        ("2024-06-10", 1, 220.0, 224.0, 218.0, 222.0, 30000, 97),
+        ("2024-06-10", 1, 220.0, 223.0, 0.0, 0.0, 500, 98),
+        ("2024-06-11", 1, 222.0, 226.0, 0.0, 220.0, 30000, 97),
+        ("2024-06-11", 1, 222.0, 224.0, 0.0, 0.0, 500, 98),
+        ("2024-06-12", 1, 220.0, 228.0, 0.0, 0.0, 39000, 97),
+        ("2024-06-13", 1, 224.0, 229.0, 223.0, 226.0, 26000, 97),
+    ]
+    for rank in (0, 1):
+        df = pd.DataFrame(rows, columns=["ts", "instrument_id", "open", "high", "low", "close", "volume", "publisher_id"])
+        df.index = pd.DatetimeIndex(pd.to_datetime(df.pop("ts")), name="ts_event").tz_localize("UTC")
+        start, end = rdata.MAIN_PERIOD
+        df.to_parquet(tmp_path / f"KC.v.{rank}_{start}_{end}.parquet")
+    panel = rdata.build_market_panel("KC", raw_dir=tmp_path)
+    assert list(panel.index.strftime("%m-%d")) == ["06-10", "06-11", "06-13"]   # 06-12 had no valid close
+    assert panel.attrs["dropped_bad_rows"] == 1
+    assert (panel[["open", "high", "low", "close"]] > 0).all().all()
+    assert panel.loc["2024-06-11", "low"] == 220.0          # rebuilt from open/close, not 0
+    assert panel.loc["2024-06-13", "ret"] == pytest.approx(226.0 / 220.0 - 1)
+
+
 def test_panel_flags_roll_when_incoming_contract_was_not_second(tmp_path):
     _write_rank(tmp_path, "CL", 0, [("2020-04-16", 1, 9, 9, 9, 9.0), ("2020-04-17", 2, 12, 12, 12, 12.0)])
     _write_rank(tmp_path, "CL", 1, [("2020-04-16", 3, 11, 11, 11, 11.0), ("2020-04-17", 3, 11, 11, 11, 11.0)])

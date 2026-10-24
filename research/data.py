@@ -61,6 +61,13 @@ HOLDOUT_PERIOD = ("2025-01-01", "2026-10-01")
 
 MONTH_CODES = {c: i + 1 for i, c in enumerate("FGHJKMNQUVXZ")}
 
+# Product launch dates where Databento's continuous root resolves to an
+# unrelated earlier product before the real one existed. TN: sparse
+# 2010-2012 rows of a different CBOT product at another price level,
+# then nothing until the Ultra 10-Year note's listing on 2016-01-11
+# (docs/research/prereg/trend_v2_new_markets.md lists TN "from 2016").
+DATA_START: dict[str, str] = {"TN": "2016-01-11"}
+
 PANEL_COLUMNS = [
     "contract", "symbol", "month_idx", "open", "high", "low", "close",
     "prev_close_held", "roll", "roll_fallback", "ret",
@@ -131,7 +138,15 @@ def _load_rank(root: str, rank: int, raw_dir: Path, periods: tuple[tuple[str, st
     for start, end in periods:
         path = raw_dir / f"{root}.v.{rank}_{start}_{end}.parquet"
         if path.exists():
-            frames.append(pd.read_parquet(path))
+            df = pd.read_parquet(path)
+            if "publisher_id" in df.columns and df["publisher_id"].nunique() > 1:
+                # ICE (IFUS.IMPACT) prints a second, low-volume bar per day
+                # from another publisher (off-book/block trades), often with
+                # 0.0 lows/closes. Keep the venue's main feed: the publisher
+                # with the most volume. CME files have a single publisher.
+                main = df.groupby("publisher_id")["volume"].sum().idxmax()
+                df = df[df["publisher_id"] == main]
+            frames.append(df)
     if not frames:
         raise FileNotFoundError(f"No cached pulls for {root}.v.{rank} in {raw_dir} (periods {periods})")
     df = pd.concat(frames)
@@ -148,11 +163,23 @@ def build_market_panel(
 ) -> pd.DataFrame:
     """Daily panel for one market — see module docstring for columns."""
     front = _load_rank(root, 0, raw_dir, periods)
-    second = _load_rank(root, 1, raw_dir, periods).reindex(front.index)
+    if root in DATA_START:
+        front = front[front.index >= pd.Timestamp(DATA_START[root])]
 
-    bad = front["close"] <= 0
-    if bad.any():
-        raise ValueError(f"{root}: non-positive front close on {list(front.index[bad][:5])}")
+    # Bad prints: ICE's main feed occasionally carries 0.0 as a day's low
+    # or close (e.g. KC 2023-12-14, 2024-06-12) on otherwise normal
+    # volume. A day without a valid close is dropped — the next row's
+    # close-to-close return still spans the move, since the contract is
+    # unchanged; a zero open/high/low is treated as missing and rebuilt
+    # from the day's valid prices below, so a channel low can't fall to 0.
+    # None of the CME files contain such rows.
+    bad_close = ~(front["close"] > 0)
+    dropped_bad_rows = int(bad_close.sum())
+    front = front[~bad_close].copy()
+    for col in ("open", "high", "low"):
+        front[col] = front[col].where(front[col] > 0)
+    second = _load_rank(root, 1, raw_dir, periods).reindex(front.index)
+    second["close"] = second["close"].where(second["close"] > 0)
 
     symbology_path = raw_dir / f"symbology_{root}.json"
     symbology = Symbology.load(symbology_path) if symbology_path.exists() else None
@@ -166,6 +193,7 @@ def build_market_panel(
     # internally inconsistent bar.
     panel["high"] = panel[["high", "open", "close"]].max(axis=1)
     panel["low"] = panel[["low", "open", "close"]].min(axis=1)
+    panel["open"] = panel["open"].fillna(panel["close"].shift(1)).fillna(panel["close"])
 
     prev_contract = panel["contract"].shift(1)
     roll = panel["contract"].ne(prev_contract) & prev_contract.notna()
@@ -208,7 +236,9 @@ def build_market_panel(
     panel["next_symbol"] = panel["next_symbol"].where(later)
 
     panel["notional"] = panel["close"] * multiplier_of(root)
-    return panel[PANEL_COLUMNS]
+    panel = panel[PANEL_COLUMNS]
+    panel.attrs["dropped_bad_rows"] = dropped_bad_rows
+    return panel
 
 
 @lru_cache(maxsize=None)
