@@ -64,6 +64,7 @@ def isolated(tmp_path, monkeypatch):
 
 
 def test_valid_proposal_becomes_a_parseable_draft_and_a_ledger_line(isolated):
+    trials_before, _ = ledger.trial_stats(path=ledger.LEDGER_PATH)
     batch = RA.propose(FakeLLM({"hypotheses": [hypothesis()]}), n=3)
     assert [p.spec["id"] for p in batch.accepted] == ["ewmac_slow_trend"]
     draft = batch.accepted[0].draft_path
@@ -72,8 +73,8 @@ def test_valid_proposal_becomes_a_parseable_draft_and_a_ledger_line(isolated):
     assert "Not reviewed" in draft.read_text(encoding="utf-8")
     assert ledger.status_of("ewmac_slow_trend") == "proposed"
     # A proposed draft is not an evaluated trial.
-    n_before, _ = ledger.trial_stats(path=ledger.LEDGER_PATH)
-    assert n_before == 8
+    trials_after, _ = ledger.trial_stats(path=ledger.LEDGER_PATH)
+    assert trials_after == trials_before
 
 
 @pytest.mark.parametrize("overrides, reason", [
