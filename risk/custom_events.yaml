@@ -1,0 +1,22 @@
+# Hand-maintained scheduled events for risk/event_calendar.py.
+#
+# Add ONLY dates taken from a primary source (the organizer's own
+# published calendar), with the source in `detail`. Never paste dates an
+# LLM suggested without checking them there — that is exactly the
+# failure this file exists to keep out of the system.
+#
+# Format (a YAML list; roots/clusters optional — omit both to apply to
+# every market):
+#
+# - date: 2026-11-30
+#   kind: OPEC
+#   severity: HIGH          # HIGH can block entries in enforce mode; MEDIUM only warns
+#   detail: "OPEC+ ministerial meeting (source: opec.org press release of ...)"
+#   clusters: [Energy]
+#
+# - date: 2026-12-18
+#   kind: CONTRACT_NOTICE
+#   severity: MEDIUM
+#   detail: "CME holiday schedule: early close"
+#   roots: [CL, NG]
+[]

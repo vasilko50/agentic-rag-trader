@@ -41,6 +41,7 @@ from nautilus_integration.trend_config import DonchianStrategyConfig
 from observability.audit_log import AuditLog
 from risk.circuit_breaker import CircuitBreaker
 from risk.engine import RiskEngine
+from risk.event_calendar import EventFlag, EventRiskGate, next_business_day
 from risk.limits import RiskLimits
 from risk.notional_limits import NotionalCapConfig, check_notional_caps, cluster_of, position_notional
 from signals.trend_following import DonchianParams, evaluate_entry, evaluate_exit
@@ -62,6 +63,8 @@ class DonchianTrendStrategy(Strategy):
         self.circuit_breaker: Optional[CircuitBreaker] = None
         self.audit_log: Optional[AuditLog] = None
         self.fallback_engine: Optional[FallbackRuleEngine] = None
+        self.event_gate: Optional[EventRiskGate] = None
+        self._prev_close: Optional[float] = None
 
         self._day_start_equity: Optional[Decimal] = None
         self._current_trading_day: Optional[date] = None
@@ -132,6 +135,13 @@ class DonchianTrendStrategy(Strategy):
             self.fallback_engine = FallbackRuleEngine()
             self.log.info("Fallback rule engine ENABLED (Phase 5 stage 2): its verdicts are enforced")
 
+        if self.config.event_gate_mode != "off":
+            self.event_gate = EventRiskGate(
+                mode=self.config.event_gate_mode,
+                gap_threshold_atr=self.config.event_gap_threshold_atr,
+            )
+            self.log.info(f"Event-risk gate ENABLED in {self.config.event_gate_mode} mode")
+
         self.subscribe_bars(self.config.bar_type)
 
     def on_stop(self) -> None:
@@ -173,6 +183,7 @@ class DonchianTrendStrategy(Strategy):
 
         self.entry_channel.update_raw(float(bar.high), float(bar.low))
         self.exit_channel.update_raw(float(bar.high), float(bar.low))
+        self._prev_close = float(bar.close)
 
     def _process_signal(
         self,
@@ -197,7 +208,7 @@ class DonchianTrendStrategy(Strategy):
                 "exit_lower_prev": exit_lower_prev,
             }
             if evaluate_exit(features, side):
-                self.log.info(f"Exit-channel breach — closing {side.value} position")
+                self.log.info(f"Exit-channel breach — closing {side.value} {self.instrument.id} position")
                 self.cancel_all_orders(self.instrument.id)
                 self.close_position(position)
             return
@@ -225,7 +236,7 @@ class DonchianTrendStrategy(Strategy):
                 # A breakout genuinely fired but was rejected before
                 # becoming a trade — must not be silent, in live trading
                 # this is indistinguishable from "no signal" otherwise.
-                self.log.warning(f"Signal rejected: {rejection_reason}")
+                self.log.warning(f"Signal rejected: {rejection_reason} [{self.instrument.id}]")
                 self.audit_log.record_fallback_event(
                     reason=rejection_reason,
                     detail=f"price={features['price']} atr={features['atr']}",
@@ -233,10 +244,13 @@ class DonchianTrendStrategy(Strategy):
                 )
             return
 
+        if self.event_gate is not None and self._event_gate_blocks(bar, bar_time):
+            return
+
         pre_verdict = self.risk_engine.check(intent, account, current_time=bar_time)
         self.audit_log.record_risk_verdict(intent, pre_verdict, stage="PRE")
         if not pre_verdict.approved:
-            self.log.info(f"PRE risk check rejected: {pre_verdict.reason}")
+            self.log.info(f"PRE risk check rejected [{self.instrument.id}]: {pre_verdict.reason}")
             return
         intent = intent.with_qty(pre_verdict.approved_qty)
 
@@ -248,12 +262,12 @@ class DonchianTrendStrategy(Strategy):
         post_verdict = self.risk_engine.check(intent, account, current_time=bar_time)
         self.audit_log.record_risk_verdict(intent, post_verdict, stage="POST")
         if not post_verdict.approved:
-            self.log.warning(f"POST risk check rejected: {post_verdict.reason}")
+            self.log.warning(f"POST risk check rejected [{self.instrument.id}]: {post_verdict.reason}")
             return
 
         notional_rejection = self._check_notional_caps(intent, self._portfolio_equity())
         if notional_rejection is not None:
-            self.log.warning(f"Signal rejected: {notional_rejection}")
+            self.log.warning(f"Signal rejected: {notional_rejection} [{self.instrument.id}]")
             self.audit_log.record_fallback_event(
                 reason=notional_rejection,
                 detail=f"requested_qty={intent.requested_qty} entry_price={intent.entry_price} cluster={self._cluster}",
@@ -263,7 +277,7 @@ class DonchianTrendStrategy(Strategy):
 
         margin_rejection = self._check_margin_utilization(account)
         if margin_rejection is not None:
-            self.log.warning(f"Signal rejected: {margin_rejection}")
+            self.log.warning(f"Signal rejected: {margin_rejection} [{self.instrument.id}]")
             self.audit_log.record_fallback_event(
                 reason=margin_rejection,
                 detail=f"margin_used={account.margin_used} equity={account.equity}",
@@ -281,6 +295,45 @@ class DonchianTrendStrategy(Strategy):
             f"{intent.instrument_id} @ {intent.entry_price} "
             f"(SL {intent.stop_loss}, backstop TP {intent.take_profit})"
         )
+
+    def _event_flags(self, bar: Bar, bar_time: datetime) -> list[EventFlag]:
+        """Flags for the session the entry order would execute in — the
+        order is submitted after this bar closes, so FOMC/custom events
+        are looked up for the NEXT business day; the gap check reads this
+        bar's own open against the previous close."""
+        expiry = None
+        expiration_ns = getattr(self.instrument, "expiration_ns", None)
+        if expiration_ns:
+            expiry_dt = datetime.fromtimestamp(expiration_ns / 1e9, tz=timezone.utc)
+            # The backtest's synthetic continuous instrument expires in
+            # 2099 by construction — not a real contract expiry.
+            if expiry_dt.year < 2090:
+                expiry = expiry_dt.date()
+        return self.event_gate.flags(
+            self.config.order_id_tag or str(self.instrument.id.symbol),
+            next_business_day(bar_time.date()),
+            expiry=expiry,
+            open_=float(bar.open),
+            prev_close=self._prev_close,
+            atr=float(self.atr.value) if self.atr.initialized else None,
+        )
+
+    def _event_gate_blocks(self, bar: Bar, bar_time: datetime) -> bool:
+        flags = self._event_flags(bar, bar_time)
+        if not flags:
+            return False
+        detail = "; ".join(f.as_text() for f in flags)
+        blocked = self.event_gate.blocking(flags)
+        self.audit_log.record_fallback_event(
+            reason="REJECTED_EVENT_RISK" if blocked else "EVENT_RISK_SHADOW",
+            detail=detail,
+            instrument_id=str(self.instrument.id),
+        )
+        if blocked:
+            self.log.warning(f"Signal rejected: REJECTED_EVENT_RISK [{self.instrument.id}] ({detail})")
+        else:
+            self.log.info(f"Event risk flagged (shadow, not blocking) [{self.instrument.id}]: {detail}")
+        return blocked
 
     def _run_fallback_review(
         self, intent: TradeIntent, account: AccountSnapshot
@@ -306,7 +359,7 @@ class DonchianTrendStrategy(Strategy):
         self.audit_log.record_agent_decision(intent, verdict)
 
         if verdict.status == AgentStatus.REJECT:
-            self.log.warning(f"Fallback rule engine REJECT: {verdict.reasoning}")
+            self.log.warning(f"Fallback rule engine REJECT [{intent.instrument_id}]: {verdict.reasoning}")
             return None
         if verdict.status == AgentStatus.DOWNGRADE:
             new_qty = (intent.requested_qty * Decimal(str(verdict.size_multiplier))).quantize(

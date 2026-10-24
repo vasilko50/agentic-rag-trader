@@ -114,6 +114,16 @@ class DonchianStrategyConfig(StrategyConfig, frozen=True):
     # semantics) are unchanged.
     fallback_engine_enabled: bool = False
 
+    # --- Event-risk gate (risk/event_calendar.py) ---
+    # "off": not consulted (default — backtests unchanged). "shadow":
+    # flags (FOMC day, contract roll window, abnormal open gap, custom
+    # events) are written to the audit log as EVENT_RISK_SHADOW but block
+    # nothing — the gate's effect on a trend system is unproven, so it
+    # goes live observed-only first. "enforce": any HIGH flag blocks the
+    # new entry (REJECTED_EVENT_RISK). Exits are never blocked.
+    event_gate_mode: str = "off"
+    event_gap_threshold_atr: float = 3.0
+
     # --- Hard risk limits (mirrors risk.limits.RiskLimits) ---
     max_daily_loss_pct: float = 2.0
     max_weekly_loss_pct: float = 5.0

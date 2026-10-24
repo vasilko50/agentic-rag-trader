@@ -41,6 +41,7 @@ class ContextBuilder:
         account: AccountSnapshot,
         recent_trades: Optional[List[Dict[str, Any]]] = None,
         market_regime: Optional[str] = None,
+        event_flags: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         Build complete context for the agentic reviewer.
@@ -53,6 +54,9 @@ class ContextBuilder:
                 by the caller from Nautilus's Cache/execution reports)
             market_regime: Regime string from ``agentic/regime.py``,
                 already detected by the caller
+            event_flags: ``EventFlag.as_text()`` strings from
+                ``risk/event_calendar.py`` — the deterministic calendar is
+                the only source of event information the reviewer sees
         """
         context: Dict[str, Any] = {
             "signal": intent.model_dump(mode="json"),
@@ -68,6 +72,7 @@ class ContextBuilder:
         }
 
         context["recent_trades"] = list(recent_trades or [])
+        context["event_flags"] = list(event_flags or [])
 
         context["playbook_rules"] = self._get_playbook_rules(
             symbol=intent.instrument_id,

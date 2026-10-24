@@ -257,6 +257,29 @@ def build_alerts(heartbeat: Optional[dict[str, Any]],
     return alerts
 
 
+DEFAULT_SUMMARY_DIR = "./data/reports"
+
+
+def summary_dir() -> str:
+    return os.environ.get("DAILY_SUMMARY_DIR", DEFAULT_SUMMARY_DIR)
+
+
+def load_latest_summary(directory: str) -> Optional[tuple[str, str]]:
+    """(file name, markdown) of the newest monitoring/daily_summary.py
+    report, or None. Picked by the date in the file name, not mtime, so
+    regenerating an old day doesn't make it look like the latest."""
+    d = Path(directory)
+    if not d.exists():
+        return None
+    files = sorted(f for f in d.glob("daily_summary_*.md"))
+    if not files:
+        return None
+    try:
+        return files[-1].name, files[-1].read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
 def load_circuit_breaker(path: str) -> Optional[dict[str, Any]]:
     p = Path(path)
     if not p.exists():

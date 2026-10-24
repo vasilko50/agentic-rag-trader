@@ -154,6 +154,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cluster-leverage-cap", type=float, default=2.0)
     parser.add_argument("--margin-utilization-cap", type=float, default=0.5)
     parser.add_argument("--drawdown-limit-pct", type=float, default=15.0)
+    parser.add_argument(
+        "--event-gate", choices=["off", "shadow", "enforce"], default="shadow",
+        help="Event-risk gate (risk/event_calendar.py). shadow = audit-log FOMC/roll/gap/custom "
+        "flags without blocking (default: its effect on this strategy is unproven); enforce = "
+        "HIGH flags block new entries.",
+    )
     return parser.parse_args()
 
 
@@ -277,6 +283,7 @@ def main() -> int:
             cluster_leverage_cap=args.cluster_leverage_cap,
             margin_utilization_cap=args.margin_utilization_cap,
             fallback_engine_enabled=args.stage >= 2,
+            event_gate_mode=args.event_gate,
             # The single real account lives under IB_VENUE, not the
             # instrument's venue — see DonchianStrategyConfig.account_venue.
             account_venue=str(ACCOUNT_VENUE),

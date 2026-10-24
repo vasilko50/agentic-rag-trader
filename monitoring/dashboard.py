@@ -304,6 +304,16 @@ def render_agent_decisions(decisions: pd.DataFrame) -> None:
     st.dataframe(decisions[cols], width="stretch", hide_index=True)
 
 
+def render_daily_summary(directory: str) -> None:
+    latest = ds.load_latest_summary(directory)
+    if latest is None:
+        st.caption(f"Nincs napi összefoglaló ({directory}). Készítsd el: `python monitoring/daily_summary.py`.")
+        return
+    name, text = latest
+    with st.expander(f"Napi összefoglaló — {name}", expanded=False):
+        st.markdown(text)
+
+
 def render_llm_panel(telemetry: pd.DataFrame) -> None:
     st.header("LLM telemetria")
     if telemetry.empty:
@@ -335,6 +345,7 @@ def render_body(audit_db: str, hb_path: str, days: int, history_path: str) -> No
     telemetry = ds.load_llm_telemetry(audit_db, days)
 
     render_alerts(ds.build_alerts(heartbeat, cb_state))
+    render_daily_summary(ds.summary_dir())
     st.divider()
     render_status(heartbeat, cb_state, audit_db)
     st.divider()

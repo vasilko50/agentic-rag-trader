@@ -34,7 +34,8 @@ EVALUATED = {"passed", "failed", "informational", "historical"}
 DEFAULT_TRIAL_SHARPE_STD = 0.5
 
 
-def read(path: Path = LEDGER_PATH) -> list[dict[str, Any]]:
+def read(path: Path | None = None) -> list[dict[str, Any]]:
+    path = path or LEDGER_PATH
     if not path.exists():
         return []
     rows = []
@@ -45,7 +46,8 @@ def read(path: Path = LEDGER_PATH) -> list[dict[str, Any]]:
     return rows
 
 
-def append(entry: dict[str, Any], path: Path = LEDGER_PATH) -> dict[str, Any]:
+def append(entry: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
+    path = path or LEDGER_PATH
     entry = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **entry}
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8", newline="\n") as fh:
@@ -53,7 +55,7 @@ def append(entry: dict[str, Any], path: Path = LEDGER_PATH) -> dict[str, Any]:
     return entry
 
 
-def latest(path: Path = LEDGER_PATH) -> dict[str, dict[str, Any]]:
+def latest(path: Path | None = None) -> dict[str, dict[str, Any]]:
     """id -> most recent entry for that id."""
     out: dict[str, dict[str, Any]] = {}
     for row in read(path):
@@ -61,12 +63,12 @@ def latest(path: Path = LEDGER_PATH) -> dict[str, dict[str, Any]]:
     return out
 
 
-def status_of(test_id: str, path: Path = LEDGER_PATH) -> str | None:
+def status_of(test_id: str, path: Path | None = None) -> str | None:
     row = latest(path).get(test_id)
     return row.get("status") if row else None
 
 
-def trial_stats(dataset: str = MAIN_DATASET, path: Path = LEDGER_PATH) -> tuple[int, float]:
+def trial_stats(dataset: str = MAIN_DATASET, path: Path | None = None) -> tuple[int, float]:
     """(number of evaluated trials, std of their annualized Sharpes) on
     one dataset, counting every evaluated entry — re-runs included."""
     rows = [r for r in read(path) if r.get("dataset") == dataset and r.get("status") in EVALUATED]
