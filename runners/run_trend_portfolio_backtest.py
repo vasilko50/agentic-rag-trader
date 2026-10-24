@@ -60,6 +60,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--circuit-breaker-dir", default="./data/trend_portfolio_cb")
     parser.add_argument("--run-tag", default="run", help="Distinguishes audit-db/circuit-breaker files across IS/OOS calls")
     parser.add_argument("--positions-csv", default=None)
+    parser.add_argument("--fills-csv", default=None, help="Save the order fills report (one row per fill)")
+    parser.add_argument(
+        "--event-gate", choices=["off", "shadow", "enforce"], default="off",
+        help="Event-risk gate mode (risk/event_calendar.py); off keeps the pre-registered behaviour.",
+    )
     parser.add_argument(
         "--disable-circuit-breaker", action="store_true",
         help="Skip the circuit breaker's should_halt() gate — see run_trend_backtest.py's flag of the same name.",
@@ -156,6 +161,7 @@ def main() -> int:
             gross_leverage_cap=args.gross_leverage_cap,
             cluster_leverage_cap=args.cluster_leverage_cap,
             margin_utilization_cap=args.margin_utilization_cap,
+            event_gate_mode=args.event_gate,
         )
         strategy = DonchianTrendStrategy(config=strategy_config)
         engine.add_strategy(strategy)
@@ -212,6 +218,10 @@ def main() -> int:
         Path(args.positions_csv).parent.mkdir(parents=True, exist_ok=True)
         positions_report.to_csv(args.positions_csv)
         logger.info(f"Positions report saved to {args.positions_csv}")
+    if args.fills_csv:
+        Path(args.fills_csv).parent.mkdir(parents=True, exist_ok=True)
+        fills_report.to_csv(args.fills_csv)
+        logger.info(f"Fills report saved to {args.fills_csv}")
 
     return 0
 

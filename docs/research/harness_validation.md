@@ -61,15 +61,16 @@ different strategies in practice:
    `execution/matching_core.pyx`), so it buys the *pullback* to the
    level, at or below it. The harness enters on the breakout itself
    (stop at the level, filled at `max(open, level)`).
-2. **Possible stacking.** `DonchianTrendStrategy._process_signal` never
+2. **Stacking — measured.** `DonchianTrendStrategy._process_signal` never
    checks for resting entry orders, so every new channel high while
-   flat adds another GTC MIT. Matched CL trades 2020-11 → 2021-12 show
-   Nautilus positions of 3-12 contracts against 1-3 in the harness;
-   higher equity (x1.4-1.9), sizing on back-adjusted prices (x1.3-1.4)
-   and Sunday-bar-diluted ATR (~x1.2) explain part of that, leaving
-   ~1.5-2.7x unexplained. Consistent with stacked entries, not proof of
-   them — the order-level fills weren't saved. The code path itself is
-   certain and is the same one paper trading runs.
+   flat adds another GTC MIT. Re-running the 26-market backtest once
+   NautilusTrader could load again (identical result: 1838 positions,
+   +$378,306.72) with the fills report saved
+   (`runners/run_trend_portfolio_backtest.py --fills-csv`):
+   **399 of 2,217 entry fills (18%) landed on an already-open
+   same-direction position**, up to 4 layers in one position; 105
+   entries filled more than 20 days after submission, the oldest after
+   **413 days**. The paper strategy runs the same code path.
 3. **Sizing on back-adjusted prices.** Ratio back-adjustment scales old
    prices (CL ~0.7x in 2020), so ATR-risk sizing and notional caps on
    the catalog series mis-size every position except the most recent
@@ -86,7 +87,7 @@ contracts, booked $39.3k — the difference is contango roll cost and
 commissions, as it should be).
 
 **Conclusion.** The earlier "+37.8% over 14.5 years" describes a
-pullback-entry variant with uncertain position sizes, not the breakout
+pullback-entry variant with stacked entries (18% of fills), not the breakout
 rule. Measured as designed, the breakout rule lost money over
 2011-07 → 2024-12. That strengthens, rather than changes, the case for
 Trend v2 — and means the paper strategy should not be judged on the
@@ -94,3 +95,10 @@ old number.
 
 The 112 take-profit exits netted +$3.7M while everything else lost:
 the 12-ATR backstop cut short exactly the trends the system lives on.
+
+## Event-risk gate in a real NautilusTrader run
+
+Same 26-market backtest with `--event-gate shadow`: 110
+`EVENT_RISK_SHADOW` audit rows (109 FOMC, 1 abnormal gap) and a
+result identical to the cent to `--event-gate off` — shadow mode
+records, it never changes a trade.
