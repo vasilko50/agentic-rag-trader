@@ -13,6 +13,12 @@ ENV PIP_DEFAULT_TIMEOUT=120 \
 # Before the project install: sentence-transformers then finds torch already satisfied.
 RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
 
+# git: the pre-registration provenance (research/prereg) and its tests read the commit of the source tree.
+# A separate layer after torch, so adding it didn't invalidate the large torch layer.
+RUN apt-get update && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/* \
+    && git config --system --add safe.directory '*'
+
 WORKDIR /app
 COPY . .
 RUN pip install --no-cache-dir ".[dev]"
