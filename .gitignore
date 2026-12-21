@@ -39,6 +39,7 @@ logs/
 *.log
 .env
 .env.local
+.env.ibgateway
 
 # Config with secrets (if any)
 config.local.yaml

@@ -1,0 +1,23 @@
+# Home server image (no NVIDIA GPU): same as Dockerfile, but PyTorch comes as the CPU-only wheel
+# (~200 MB instead of several GB of CUDA libraries), and pip retries interrupted downloads.
+# Used by docker-compose.server.yml; the dev Dockerfile is unchanged.
+FROM python:3.12-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV PIP_DEFAULT_TIMEOUT=120 \
+    PIP_RETRIES=10
+
+# Before the project install: sentence-transformers then finds torch already satisfied.
+RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+
+WORKDIR /app
+COPY . .
+RUN pip install --no-cache-dir ".[dev]"
+
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONPATH=/app
+
+CMD ["bash"]

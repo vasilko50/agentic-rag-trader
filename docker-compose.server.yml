@@ -1,0 +1,55 @@
+# Home server (Ubuntu, always on): IB Gateway (paper) + the paper runner + the dashboard, 24/7.
+# Layered on docker-compose.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.server.yml up -d --build
+# Secrets live on the server only, never committed:
+#   .env            DATABENTO_API_KEY, OPENAI_API_KEY, IB_ACCOUNT_ID (the paper account, DU...)
+#   .env.ibgateway  TWS_USERID, TWS_PASSWORD (the IB *paper* login)
+# One IB login runs in one place: don't log in to TWS with the same paper user elsewhere while this runs.
+services:
+  ib-gateway:
+    # Pinned: the image switches from IBC to ibcontroller in 2027 (breaking env/compose changes).
+    image: ghcr.io/gnzsnz/ib-gateway:10.50.1l
+    env_file: .env.ibgateway
+    environment:
+      TRADING_MODE: paper
+      READ_ONLY_API: "no"
+      TWOFA_TIMEOUT_ACTION: restart
+      RELOGIN_AFTER_TWOFA_TIMEOUT: "yes"
+      AUTO_RESTART_TIME: "11:45 PM"
+      EXISTING_SESSION_DETECTED_ACTION: primary
+      TIME_ZONE: Europe/Budapest
+      TZ: Europe/Budapest
+    # No host port: the IB API is unauthenticated, only the containers of this project reach it.
+    restart: unless-stopped
+
+  ib-api:
+    # run_paper.py accepts only port 7497 (TWS paper) as a paper-only guard; the Gateway's paper API is
+    # socat port 4004 (TRADING_MODE=paper above). This relay keeps the guard and the runner unchanged.
+    image: alpine/socat:latest
+    command: tcp-listen:7497,fork,reuseaddr tcp-connect:ib-gateway:4004
+    depends_on: [ib-gateway]
+    restart: unless-stopped
+
+  trader:
+    build:
+      context: .
+      dockerfile: Dockerfile.server   # CPU-only PyTorch: the server has no NVIDIA GPU
+    command: python runners/run_paper.py --symbols CL GC ZN --stage 2
+    environment:
+      IB_HOST: ib-api
+      IB_PORT: "7497"
+      IB_CLIENT_ID: "1"
+      TRADING_MODE: paper
+      TZ: Europe/Budapest
+    stdin_open: false
+    tty: false
+    depends_on: [ib-api]
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    # Only on the server itself; from Windows through the SSH tunnel (ssh -N mac-ui).
+    ports: !override
+      - "127.0.0.1:8501:8501"
