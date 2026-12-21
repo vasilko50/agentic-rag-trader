@@ -1,0 +1,79 @@
+# Push to the deployed branch -> tests -> deploy on the home server (self-hosted runner "homeserver").
+# The server runs docker-compose.yml + docker-compose.server.yml from its own checkout in ~/apps/agentic-rag-trader,
+# which the containers bind-mount as /app. So the tests run on this job's separate checkout first, and the live
+# checkout moves only after they pass. The image is rebuilt only when the dependencies change (a full rebuild
+# downloads several GB); otherwise the new source is picked up by restarting the containers.
+# Secrets (.env, .env.ibgateway) and data/ stay on the server: untracked and ignored, the reset never touches them.
+name: Test and deploy
+
+on:
+  push:
+    branches: [research/trend-v2-carry-llm-roles]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, homeserver]
+    timeout-minutes: 90
+    concurrency:
+      group: deploy-trader
+      cancel-in-progress: false
+    env:
+      APP: /home/vasilko/apps/agentic-rag-trader
+      IMAGE: agentic-rag-trader
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Rebuild the image only if the dependencies changed
+        id: deps
+        run: |
+          files="pyproject.toml requirements.txt Dockerfile.server"
+          new=$(cat $files | sha256sum)
+          old=$(cd "$APP" && cat $files | sha256sum)
+          if [ "$new" != "$old" ] || ! docker image inspect "$IMAGE:latest" >/dev/null 2>&1; then
+            echo "Dependencies changed: building $IMAGE:candidate"
+            docker build -f Dockerfile.server -t "$IMAGE:candidate" .
+            echo "test_image=$IMAGE:candidate" >> "$GITHUB_OUTPUT"
+            echo "rebuilt=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Dependencies unchanged: testing the new source in $IMAGE:latest"
+            echo "test_image=$IMAGE:latest" >> "$GITHUB_OUTPUT"
+            echo "rebuilt=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Tests (this checkout, not the live one)
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+            -v "$GITHUB_WORKSPACE:/app" -w /app "${{ steps.deps.outputs.test_image }}" \
+            python -m pytest -q -p no:cacheprovider
+
+      - name: Update the server's checkout to this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -C "$APP" -c http.extraheader="AUTHORIZATION: basic $auth" \
+            fetch --no-tags "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git -C "$APP" reset --hard FETCH_HEAD
+          git -C "$APP" log --oneline -1
+
+      - name: Restart with the new code
+        working-directory: ${{ env.APP }}
+        run: |
+          if [ "${{ steps.deps.outputs.rebuilt }}" = true ]; then docker tag "$IMAGE:candidate" "$IMAGE:latest"; fi
+          compose="docker compose -f docker-compose.yml -f docker-compose.server.yml"
+          $compose up -d --no-build ib-gateway ib-api
+          $compose up -d --no-build --force-recreate trader dashboard
+
+      - name: Check that the runner came up
+        working-directory: ${{ env.APP }}
+        run: |
+          sleep 90
+          compose="docker compose -f docker-compose.yml -f docker-compose.server.yml"
+          $compose ps
+          test "$(docker inspect -f '{{.State.Running}}' agentic-rag-trader-trader-1)" = true
+          $compose logs --no-color --since 2m trader 2>&1 | sed 's/\x1b\[[0-9;]*m//g' \
+            | grep -E 'ERROR|Subscribed|reconcil|RUNNING' | grep -v AccountState | tail -20
