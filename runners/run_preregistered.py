@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -31,8 +32,11 @@ import pandas as pd
 
 from research import ledger
 from research import prereg as P
+from research.candle_study import CAPITAL_USD, NOTIONAL_USD, event_study, run_study
+from research.candles import PATTERNS
+from research.intraday import load_candles
 from research.metrics import (
-    Criterion, cagr, annual_vol, evaluate, max_drawdown, sharpe, summarize, yearly_returns,
+    Criterion, cagr, annual_vol, evaluate, max_drawdown, sharpe, summarize, window_pnl, yearly_returns,
 )
 
 
@@ -261,6 +265,63 @@ def run_holdout(spec: dict, doc: Path, prov: dict) -> tuple[str, dict, list[str]
     return status, {"id": spec["id"], "status": status, "provenance": prov, "candidates": out}, lines
 
 
+def run_candles(spec: dict, doc: Path, prov: dict) -> tuple[str, dict, list[str]]:
+    cfg = P.candles_config(spec)
+    bars = load_candles(spec["root"], spec["timeframe"])
+    result = run_study(bars, cfg)
+    returns, equity, trades = result["returns"], result["equity"], result["trades"]
+    s = summarize(equity, returns)
+    windows = window_pnl(equity)
+    passed, criteria = evaluate(P._criteria(spec["criteria"]), s, windows, {"placebo_p": result["placebo_p"]})
+    status = "passed" if passed else "failed"
+    events = event_study(bars, cfg)
+
+    variants = [("no costs", {"cost_multiplier": 0.0}), ("2x costs", {"cost_multiplier": 2.0})]
+    variants += [(f"hold {h} bars", {"hold_bars": h}) for h in spec.get("sensitivity", {}).get("hold_bars", [])]
+    sens = []
+    for label, change in variants:
+        v = run_study(bars, replace(cfg, **change), placebo=False)
+        sens.append({"variant": label, "sharpe": sharpe(v["returns"]), "trades": len(v["trades"]),
+                     "total": float(v["returns"].sum())})
+
+    fakes = result["placebo_sharpes"]
+    lines = _header(spec, doc, prov, status)
+    lines += ["## Pre-registered criteria", ""] + _criteria_table(criteria)
+    lines += ["", "## Headline numbers", "",
+              f"One 1-ounce contract (${NOTIONAL_USD:,.0f} notional) on a ${CAPITAL_USD:,.0f} account, not compounded, "
+              f"net of costs, {s['start']} → {s['end']}.", "", "| Metric | Value |", "|---|---|",
+              f"| Sharpe | {P.fmt(s['sharpe'])} |",
+              f"| Total P&L (% of starting capital) | {P.fmt(float(returns.sum()), pct=True)} |",
+              f"| Max drawdown | {P.fmt(s['max_drawdown'], pct=True)} |",
+              f"| Trades | {len(trades)} |",
+              f"| Winning trades, net | {P.fmt((trades['net'] > 0).mean(), pct=True) if len(trades) else 'n/a'} |",
+              f"| Mean trade, net (% of notional) | {trades['net'].mean() * 100:.4f}% |",
+              f"| Round-trip cost (% of notional) | {2 * cfg.side_cost * 100:.4f}% |",
+              f"| Placebo Sharpe: median / 95th percentile | {P.fmt(float(np.median(fakes)))} / "
+              f"{P.fmt(float(np.quantile(fakes, 0.95)))} |", "",
+              "## Walk-forward windows", "", "| Window | P&L (% of starting capital) |", "|---|---|"]
+    lines += [f"| {w['start']} → {w['end']} | {P.fmt(w['pnl'], pct=True)} |" for w in windows]
+    by_year = returns.groupby(returns.index.year).sum()
+    lines += ["", "## By year", "", "| Year | P&L | Patterns switched on |", "|---|---|---|"]
+    lines += [f"| {y} | {P.fmt(float(by_year.get(y, 0.0)), pct=True)} | {', '.join(names) or '-'} |"
+              for y, names in result["active"].items()]
+    lines += ["", "## Event study, 2010-2024 (descriptive; not used by the selector)", "",
+              f"Mean {cfg.hold_bars}-bar move in the pattern's own direction, % of price. Excess = minus the same "
+              "year's average move. p: one-sided, week-clustered; Holm-corrected over all patterns.", "",
+              "| Pattern | n | Hit rate | Gross | Net | Excess | t | p | p (Holm) |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for name, r in events.sort_values("p").iterrows():
+        lines.append(f"| {PATTERNS[name].name_hu} (`{name}`) | {int(r['n'])} | {r['hit_rate']:.1%} | {r['gross']:.4%} | "
+                     f"{r['net']:.4%} | {r['excess']:.4%} | {r['t']:.2f} | {r['p']:.4f} | {r['p_holm']:.3f} |")
+    lines += ["", "## Sensitivity (reported, not pass/fail)", "", "| Variant | Sharpe | Trades | Total P&L |", "|---|---|---|---|"]
+    lines += [f"| {v['variant']} | {P.fmt(v['sharpe'])} | {v['trades']} | {P.fmt(v['total'], pct=True)} |" for v in sens]
+    payload = {"id": spec["id"], "status": status, "provenance": prov, "summary": s, "windows": windows,
+               "criteria": criteria, "placebo_p": result["placebo_p"],
+               "active": {str(y): names for y, names in result["active"].items()},
+               "events": events.to_dict(orient="index"), "sensitivity": sens}
+    return status, payload, lines
+
+
 def main() -> int:
     # Windows consoles default to cp1250/cp1252; result tables contain arrows.
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -286,7 +347,7 @@ def main() -> int:
 
     is_rerun = results_md.exists()
     runner = {"portfolio": run_strategy, "legacy_donchian": run_strategy,
-              "sleeve": run_sleeve, "holdout": run_holdout}[spec["kind"]]
+              "sleeve": run_sleeve, "holdout": run_holdout, "candles": run_candles}[spec["kind"]]
     status, payload, lines = runner(spec, args.doc, prov)
 
     P.RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -296,7 +357,7 @@ def main() -> int:
     sharpe_val = payload.get("summary", {}).get("sharpe")
     ledger.append({
         "id": spec["id"], "kind": spec["kind"], "status": status, "doc": args.doc.as_posix(),
-        "commit": prov["commit"], "dataset": P.dataset_of(spec) if spec["kind"] in {"portfolio", "legacy_donchian"} else "derived",
+        "commit": prov["commit"], "dataset": P.dataset_of(spec) if spec["kind"] in {"portfolio", "legacy_donchian", "candles"} else "derived",
         "sharpe": None if sharpe_val is None or np.isnan(sharpe_val) else round(float(sharpe_val), 4),
         "rerun": is_rerun,
     })

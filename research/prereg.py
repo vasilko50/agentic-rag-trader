@@ -21,6 +21,7 @@ Spec kinds:
 - ``legacy_donchian``: research.legacy_donchian (the reference baseline).
 - ``sleeve``: blend a passed candidate into a passive 60/40 proxy.
 - ``holdout``: re-run candidates through the untouched 2025-2026 data.
+- ``candles``: intraday candlestick patterns (research.candle_study).
 """
 
 from __future__ import annotations
@@ -37,8 +38,11 @@ import numpy as np
 import pandas as pd
 
 from research import ledger
+from research.candle_study import StudyConfig
+from research.candles import DIRECTIONAL
 from research.data import load_panels
 from research.engine import PortfolioConfig, SimulationResult, simulate
+from research.intraday import TIMEFRAMES
 from research.legacy_donchian import LegacyDonchianConfig, simulate_legacy_donchian
 from research.metrics import (
     WALK_FORWARD_WINDOWS, Criterion, correlation, deflated_sharpe, evaluate,
@@ -65,11 +69,13 @@ MAIN_END = "2024-12-30"
 HOLDOUT_START = "2025-01-02"
 HOLDOUT_END = "2026-09-30"
 
-KINDS = {"portfolio", "legacy_donchian", "sleeve", "holdout"}
+INTRADAY_GOLD_DATASET = "glbx_gc_intraday_2010_2024"
+
+KINDS = {"portfolio", "legacy_donchian", "sleeve", "holdout", "candles"}
 METRICS = {"sharpe", "cagr", "annual_vol", "max_drawdown", "max_drawdown_abs",
            "windows_positive", "max_market_share",
            "sharpe_minus_benchmark", "max_dd_abs_minus_benchmark",
-           "sharpe_minus_max_dependency"}
+           "sharpe_minus_max_dependency", "placebo_p"}
 OPS = {">", ">=", "<", "<="}
 # PortfolioConfig fields a spec may override. Costs, caps and the
 # trading window are deliberately NOT overridable: a hypothesis can't
@@ -202,6 +208,38 @@ def validate_spec(spec: dict[str, Any]) -> None:
             raise SpecError("holdout spec needs candidates")
         if not isinstance(spec.get("red_flags"), dict):
             raise SpecError("holdout spec needs red_flags")
+
+    if kind == "candles":
+        candles_config(spec)
+        if spec.get("root") != "GC":
+            raise SpecError("candles spec: root must be 'GC' (the only market with intraday data)")
+        if spec.get("timeframe") not in TIMEFRAMES:
+            raise SpecError(f"timeframe must be one of {sorted(TIMEFRAMES)}")
+        if spec.get("dataset") != INTRADAY_GOLD_DATASET:
+            raise SpecError(f"candles spec: dataset must be {INTRADAY_GOLD_DATASET!r}")
+        _criteria(spec.get("criteria"))
+
+
+# Costs are absent here on purpose: a spec can't assume cheaper trading.
+CANDLE_RANGES = {"hold_bars": (1, 23), "min_history": (30, 1000), "first_year": (2012, 2020),
+                 "placebo_runs": (200, 5000), "seed": (0, 2**31)}
+
+
+def candles_config(spec: dict[str, Any]) -> StudyConfig:
+    patterns = spec.get("patterns")
+    if not isinstance(patterns, list) or not patterns or len(set(patterns)) != len(patterns):
+        raise SpecError("patterns must be a non-empty list without repeats")
+    unknown = sorted(set(patterns) - set(DIRECTIONAL))
+    if unknown:
+        raise SpecError(f"unknown or directionless patterns: {unknown}")
+    study = spec.get("study")
+    if not isinstance(study, dict) or set(study) != set(CANDLE_RANGES):
+        raise SpecError(f"study needs exactly {sorted(CANDLE_RANGES)}")
+    for k, v in study.items():
+        lo, hi = CANDLE_RANGES[k]
+        if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+            raise SpecError(f"study.{k}={v!r} outside allowed integer range [{lo}, {hi}]")
+    return StudyConfig(patterns=tuple(patterns), **study)
 
 
 # ---------------------------------------------------------------------------
