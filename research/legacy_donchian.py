@@ -193,7 +193,8 @@ def simulate_legacy_donchian(panels: dict[str, pd.DataFrame], cfg: LegacyDonchia
             if date < trade_start or np.isnan(UP[i, j]) or np.isnan(ATR[i, j]) or eq_prev <= 0:
                 continue
             up_raw, dn_raw = UP[i, j] / f, DN[i, j] / f
-            hit_up, hit_dn = h > up_raw, lo_ < dn_raw
+            # Beyond the level by more than float rounding: equal is no break.
+            hit_up, hit_dn = h > up_raw * (1 + 1e-9), lo_ < dn_raw * (1 - 1e-9)
             if not (hit_up or hit_dn):
                 continue
             if hit_up and hit_dn:

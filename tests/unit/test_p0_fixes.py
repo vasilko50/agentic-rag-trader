@@ -188,3 +188,23 @@ def test_fix06_drawdown_limit_sees_open_losses(tmp_path):
     # Simulated accounts report realized cash: open losses must be added.
     # IB reports net liquidation, which already has them: not added twice.
     assert halted == {False: True, True: False}
+
+
+def test_fix07_touching_the_channel_is_not_breaking_it():
+    """The level is stored in roll-adjusted units and divided back; float
+    rounding must not turn an equal high into a breakout."""
+    from research.legacy_donchian import LegacyDonchianConfig, simulate_legacy_donchian
+    n, rows = 80, []
+    days = pd.bdate_range("2011-07-01", periods=n)
+    entries = 0
+    for factor in np.linspace(0.31, 1.73, 40):
+        close = np.full(n, 100.0)
+        p = pd.DataFrame({"open": close, "high": 101.1, "low": 99.3, "close": close, "prev_close_held": close}, index=days)
+        p["high"] = np.where(np.arange(n) % 7 == 0, 101.3, 101.1)
+        p["roll"], p["roll_fallback"], p["ret"], p["notional"] = False, False, 0.0, 10_000.0
+        # The adjusted factor drifts by rounding only, as cumprod does.
+        for k in ("open", "high", "low", "close"):
+            p[f"adj_{k}"] = p[k] * factor * (1 + 1e-15 * np.arange(n))
+        res = simulate_legacy_donchian({"GC": p}, LegacyDonchianConfig())
+        entries += len(res.notes["trade_log"])
+    assert entries == 0
