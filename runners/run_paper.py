@@ -317,6 +317,7 @@ def main() -> int:
         venues=[str(ACCOUNT_VENUE)],
         circuit_breaker_state_path=args.shared_circuit_breaker_path,
         drawdown_limit_pct=args.drawdown_limit_pct,
+        balance_is_net_liquidation=True,
     )))
 
     stage_desc = {

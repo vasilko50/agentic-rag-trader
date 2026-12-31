@@ -129,6 +129,12 @@ class RiskActorConfig(ActorConfig, frozen=True):
     # is skipped (fail-closed), same as a missing venue account.
     fx_venue: str = "IDEALPRO"
 
+    # What ``account.balance_total()`` means. Simulated accounts (backtest,
+    # sandbox) only book realized P&L there, so open P&L has to be added or
+    # the drawdown limit is blind to open losses. The real IB client fills
+    # it from NetLiquidation, which already contains open P&L -> True.
+    balance_is_net_liquidation: bool = False
+
 
 class RiskActor(Actor):
     """Portfolio-level circuit breaker: derives consecutive-loss state
@@ -240,6 +246,16 @@ class RiskActor(Actor):
                     )
                     return
                 equity += balance.as_decimal() * Decimal(str(xrate))
+
+            if not self.config.balance_is_net_liquidation:
+                for currency, money in (self.portfolio.unrealized_pnls(venue) or {}).items():
+                    if currency == self._currency:
+                        equity += money.as_decimal()
+                        continue
+                    xrate = self.cache.get_xrate(Venue(self.config.fx_venue), currency, self._currency)
+                    if not xrate:
+                        return
+                    equity += money.as_decimal() * Decimal(str(xrate))
 
         if self._high_water_mark is None or equity > self._high_water_mark:
             self._high_water_mark = equity

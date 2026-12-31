@@ -158,3 +158,33 @@ def test_fix05_hard_limits_count_the_contract_multiplier():
     assert not engine.check(_intent(10), _account(100_000), contract_multiplier=D(100)).approved
     assert engine.check(_intent(1), _account(1_000_000), contract_multiplier=D(100)).approved
     assert engine.check(_intent(1), _account(20_000)).approved      # shares: unchanged
+
+
+def test_fix06_drawdown_limit_sees_open_losses(tmp_path):
+    from tests.unit.micro_bars import Quantity, bar_type, contract, make_bars, run
+    from nautilus_integration.risk_actor import RiskActor, RiskActorConfig
+    from nautilus_trader.model.enums import OrderSide
+    from nautilus_trader.trading.strategy import Strategy
+    inst = contract(multiplier=1000)
+
+    class BuyAndHold(Strategy):
+        def on_start(self):
+            self.done = False
+            self.subscribe_bars(bar_type(inst))
+
+        def on_bar(self, bar):
+            if not self.done:
+                self.submit_order(self.order_factory.market(inst.id, OrderSide.BUY, Quantity.from_int(10)))
+                self.done = True
+
+    bars = make_bars(inst, [(100, 101, 99, 100), (100, 100, 80, 80), (80, 80, 60, 60), (60, 60, 50, 50)])
+    halted = {}
+    for net_liquidation in (False, True):
+        actor = RiskActor(RiskActorConfig(bar_types=[str(bar_type(inst))], venues=["GLBX"],
+                                          balance_is_net_liquidation=net_liquidation,
+                                          circuit_breaker_state_path=str(tmp_path / f"{net_liquidation}.json")))
+        run([BuyAndHold()], inst, bars, actors=[actor]).dispose()
+        halted[net_liquidation] = actor.circuit_breaker.state.manual_override
+    # Simulated accounts report realized cash: open losses must be added.
+    # IB reports net liquidation, which already has them: not added twice.
+    assert halted == {False: True, True: False}
