@@ -67,14 +67,15 @@ def max_drawdown(equity: pd.Series) -> float:
 
 def window_pnl(equity: pd.Series, windows: list[tuple[str, str]] = WALK_FORWARD_WINDOWS) -> list[dict]:
     """Mark-to-market equity change inside each window: equity at the
-    last row ON OR BEFORE the window end minus equity at the last row
-    BEFORE the window start (or the first row, if the series starts
-    inside the window)."""
+    last row on or before the window END minus equity at the last row on
+    or before its START (or the first row, if the series starts later).
+    Consecutive windows share a boundary date; that day belongs to the
+    earlier one only, so the windows add up to the whole."""
     out = []
     for start, end in windows:
         s, e = pd.Timestamp(start), pd.Timestamp(end)
-        before = equity[equity.index < s]
-        inside = equity[(equity.index >= s) & (equity.index <= e)]
+        before = equity[equity.index <= s]
+        inside = equity[(equity.index > s) & (equity.index <= e)]
         if inside.empty:
             out.append({"start": start, "end": end, "pnl": float("nan"), "return": float("nan")})
             continue

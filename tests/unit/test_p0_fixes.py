@@ -216,3 +216,11 @@ def test_fix08_total_return_includes_the_first_day():
     returns = pd.Series(np.r_[-0.10, np.tile([.01, -.01], 20)[:39]], days)
     equity = 100.0 * (1 + returns).cumprod()
     assert summarize(equity, returns, base=100.0)["total_return"] == pytest.approx(equity.iloc[-1] / 100 - 1)
+
+
+def test_fix09_a_day_shared_by_two_windows_counts_once():
+    from research.metrics import window_pnl
+    days = pd.bdate_range("2013-06-03", "2013-06-14")
+    equity = pd.Series(100.0 + np.arange(len(days)) ** 2, days)       # 2013-06-07 ends one window and starts the next
+    got = window_pnl(equity, [("2013-06-03", "2013-06-07"), ("2013-06-07", "2013-06-14")])
+    assert sum(w["pnl"] for w in got) == pytest.approx(equity.iloc[-1] - equity.iloc[0])
