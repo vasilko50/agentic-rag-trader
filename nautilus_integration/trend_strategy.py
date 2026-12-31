@@ -179,10 +179,30 @@ class DonchianTrendStrategy(Strategy):
             if entry_orders:
                 self.log.warning(f"Circuit breaker halted — cancelling {len(entry_orders)} resting entry order(s)")
                 self.cancel_orders(entry_orders)
+            # A halt stops NEW risk only: the trailing channel exit of an
+            # open position keeps working.
+            position = self._current_position()
+            if position is not None and position.signed_qty != 0:
+                self._exit_on_channel_breach(bar, position, exit_upper_prev, exit_lower_prev)
 
         self.entry_channel.update_raw(float(bar.high), float(bar.low))
         self.exit_channel.update_raw(float(bar.high), float(bar.low))
         self._prev_close = float(bar.close)
+
+    def _exit_on_channel_breach(
+        self, bar: Bar, position: Position, exit_upper_prev: Optional[float], exit_lower_prev: Optional[float]
+    ) -> None:
+        side = Side.LONG if position.signed_qty > 0 else Side.SHORT
+        features = {
+            "high": float(bar.high),
+            "low": float(bar.low),
+            "exit_upper_prev": exit_upper_prev,
+            "exit_lower_prev": exit_lower_prev,
+        }
+        if evaluate_exit(features, side):
+            self.log.info(f"Exit-channel breach — closing {side.value} {self.instrument.id} position")
+            self.cancel_all_orders(self.instrument.id)
+            self.close_position(position)
 
     def _resting_entry_orders(self) -> list:
         open_orders = self.cache.orders_open(instrument_id=self.instrument.id, strategy_id=self.id)
@@ -203,17 +223,7 @@ class DonchianTrendStrategy(Strategy):
         bar_time = datetime.fromtimestamp(bar.ts_event / 1e9, tz=timezone.utc)
 
         if position is not None and position.signed_qty != 0:
-            side = Side.LONG if position.signed_qty > 0 else Side.SHORT
-            features = {
-                "high": float(bar.high),
-                "low": float(bar.low),
-                "exit_upper_prev": exit_upper_prev,
-                "exit_lower_prev": exit_lower_prev,
-            }
-            if evaluate_exit(features, side):
-                self.log.info(f"Exit-channel breach — closing {side.value} {self.instrument.id} position")
-                self.cancel_all_orders(self.instrument.id)
-                self.close_position(position)
+            self._exit_on_channel_breach(bar, position, exit_upper_prev, exit_lower_prev)
             return
 
         current_qty = Decimal(0)

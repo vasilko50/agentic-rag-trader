@@ -87,3 +87,25 @@ def test_fix02_only_one_entry_order_rests_at_a_time(tmp_path):
     replaced = entries[entries["status"] == "CANCELED"].index
     children = orders[orders["parent_order_id"].isin(replaced)] if "parent_order_id" in orders else orders.iloc[:0]
     assert not children["status"].isin(["ACCEPTED", "FILLED", "TRIGGERED"]).any()   # no orphans
+
+
+def test_fix03_a_halt_never_blocks_the_channel_exit(tmp_path):
+    from tests.unit.micro_bars import contract
+    from nautilus_integration.trend_strategy import DonchianTrendStrategy
+    seen = []
+
+    class Halted(DonchianTrendStrategy):
+        def on_bar(self, bar):
+            seen.append(bar)
+            if len(seen) == 10:
+                self.circuit_breaker.set_manual_override(True, "test")
+            super().on_bar(bar)
+
+    inst = contract()
+    rows = (FLAT + [(100, 104, 100, 103.8), (103.5, 104, 100.9, 103.5)]
+            + [(103.5 + k, 105 + k, 103 + k, 104.8 + k) for k in range(1, 9)]
+            + [(111, 111.5, 104, 105)] + [(105, 105.5, 104.4, 105)] * 3)
+    orders, positions = _run(_strategy(inst, tmp_path, Halted, circuit_breaker_enabled=True), inst, rows)
+    assert (positions["side"].astype(str) == "FLAT").all()
+    assert float(positions["avg_px_close"].iloc[0]) == 105.0      # the breach bar's close
+    assert not orders["status"].isin(["ACCEPTED"]).any()
