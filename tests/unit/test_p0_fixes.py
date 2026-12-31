@@ -47,3 +47,43 @@ def test_fix01_a_missing_forecast_on_a_trading_day_still_means_no_position():
     fc.iloc[650:] = np.nan
     res = simulate({"GC": gc}, pd.DataFrame({"GC": fc}), PortfolioConfig(trade_start="2011-07-01"))
     assert res.positions["GC"].iloc[650] > 0 and (res.positions["GC"].iloc[651:] == 0).all()
+
+
+# --------------------------------------------------- Nautilus strategy
+
+nautilus = pytest.importorskip("nautilus_trader")
+
+FLAT = [(100, 101, 99, 100)] * 6
+
+
+def _strategy(instrument, tmp_path, cls=None, **overrides):
+    from tests.unit.micro_bars import bar_type
+    from nautilus_integration.trend_config import DonchianStrategyConfig
+    from nautilus_integration.trend_strategy import DonchianTrendStrategy
+    kw = dict(instrument_id=instrument.id, bar_type=bar_type(instrument), contract_multiplier=10.0, entry_period=5,
+              exit_period=3, atr_period=3, circuit_breaker_enabled=False, order_id_tag="CL",
+              audit_db_path=str(tmp_path / "audit.db"), circuit_breaker_state_path=str(tmp_path / "cb.json"),
+              max_position_size_pct=100.0)
+    return (cls or DonchianTrendStrategy)(DonchianStrategyConfig(**{**kw, **overrides}))
+
+
+def _run(strategy, instrument, rows, start="2024-01-01", **kw):
+    from tests.unit.micro_bars import make_bars, run
+    engine = run([strategy], instrument, make_bars(instrument, rows, start), **kw)
+    orders, positions = engine.trader.generate_orders_report(), engine.trader.generate_positions_report()
+    engine.dispose()
+    return orders, positions
+
+
+def test_fix02_only_one_entry_order_rests_at_a_time(tmp_path):
+    from tests.unit.micro_bars import contract
+    inst = contract()
+    rows = FLAT + [(100, 103, 100, 102.9), (103, 106, 103, 105.9), (106, 109, 106, 108.9), (109, 109, 107, 108),
+                   (105, 106, 101.5, 103), (103, 104, 102, 103)]
+    orders, positions = _run(_strategy(inst, tmp_path), inst, rows)
+    entries = orders[orders["tags"].astype(str).str.contains("ENTRY")]
+    assert (entries["status"] == "FILLED").sum() == 1
+    assert int(positions["peak_qty"].astype(float).max()) == int(entries[entries["status"] == "FILLED"]["quantity"].astype(float).iloc[0])
+    replaced = entries[entries["status"] == "CANCELED"].index
+    children = orders[orders["parent_order_id"].isin(replaced)] if "parent_order_id" in orders else orders.iloc[:0]
+    assert not children["status"].isin(["ACCEPTED", "FILLED", "TRIGGERED"]).any()   # no orphans

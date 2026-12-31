@@ -175,8 +175,7 @@ class DonchianTrendStrategy(Strategy):
             # get pulled too; already-open positions keep their protective
             # stop/take-profit (those are separate child orders, not
             # cancelled here) rather than being force-flattened.
-            open_orders = self.cache.orders_open(instrument_id=self.instrument.id, strategy_id=self.id)
-            entry_orders = [o for o in open_orders if o.tags and "ENTRY" in o.tags]
+            entry_orders = self._resting_entry_orders()
             if entry_orders:
                 self.log.warning(f"Circuit breaker halted — cancelling {len(entry_orders)} resting entry order(s)")
                 self.cancel_orders(entry_orders)
@@ -184,6 +183,10 @@ class DonchianTrendStrategy(Strategy):
         self.entry_channel.update_raw(float(bar.high), float(bar.low))
         self.exit_channel.update_raw(float(bar.high), float(bar.low))
         self._prev_close = float(bar.close)
+
+    def _resting_entry_orders(self) -> list:
+        open_orders = self.cache.orders_open(instrument_id=self.instrument.id, strategy_id=self.id)
+        return [o for o in open_orders if o.tags and "ENTRY" in o.tags]
 
     def _process_signal(
         self,
@@ -284,6 +287,14 @@ class DonchianTrendStrategy(Strategy):
                 instrument_id=str(self.instrument.id),
             )
             return
+
+        # One entry at a time: a breakout order from an earlier bar that is
+        # still waiting is replaced, not joined, by the new one. Otherwise
+        # each new high adds an order and one pullback fills them all.
+        resting = self._resting_entry_orders()
+        if resting:
+            self.log.info(f"Replacing {len(resting)} resting entry order(s) on {self.instrument.id}")
+            self.cancel_orders(resting)
 
         order_list = build_bracket_order(
             self.order_factory, self.instrument, intent,
