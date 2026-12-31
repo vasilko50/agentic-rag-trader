@@ -112,6 +112,7 @@ class DonchianTrendStrategy(Strategy):
             TRADING_HOURS_START=self.config.trading_hours_start,
             TRADING_HOURS_END=self.config.trading_hours_end,
             TRADING_HOURS_TIMEZONE=self.config.trading_hours_timezone,
+            ENFORCE_TRADING_HOURS=self.config.enforce_trading_hours,
         )
         self.risk_engine = RiskEngine(risk_limits)
 
@@ -175,15 +176,56 @@ class DonchianTrendStrategy(Strategy):
             # get pulled too; already-open positions keep their protective
             # stop/take-profit (those are separate child orders, not
             # cancelled here) rather than being force-flattened.
-            open_orders = self.cache.orders_open(instrument_id=self.instrument.id, strategy_id=self.id)
-            entry_orders = [o for o in open_orders if o.tags and "ENTRY" in o.tags]
+            entry_orders = self._resting_entry_orders()
             if entry_orders:
                 self.log.warning(f"Circuit breaker halted — cancelling {len(entry_orders)} resting entry order(s)")
                 self.cancel_orders(entry_orders)
+            # A halt stops NEW risk only: the trailing channel exit of an
+            # open position keeps working.
+            position = self._current_position()
+            if position is not None and position.signed_qty != 0:
+                self._exit_on_channel_breach(bar, position, exit_upper_prev, exit_lower_prev)
 
         self.entry_channel.update_raw(float(bar.high), float(bar.low))
         self.exit_channel.update_raw(float(bar.high), float(bar.low))
         self._prev_close = float(bar.close)
+
+    def _exit_on_channel_breach(
+        self, bar: Bar, position: Position, exit_upper_prev: Optional[float], exit_lower_prev: Optional[float]
+    ) -> None:
+        side = Side.LONG if position.signed_qty > 0 else Side.SHORT
+        features = {
+            "high": float(bar.high),
+            "low": float(bar.low),
+            "exit_upper_prev": exit_upper_prev,
+            "exit_lower_prev": exit_lower_prev,
+        }
+        if evaluate_exit(features, side):
+            self.log.info(f"Exit-channel breach — closing {side.value} {self.instrument.id} position")
+            self.cancel_all_orders(self.instrument.id)
+            self.close_position(position)
+
+    def on_order_rejected(self, event) -> None:
+        """A position must never run without its stop. The venue refuses a
+        stop that price has already passed (an entry filled in a move that
+        went straight on through the stop), and drops the take-profit with
+        it — so get out at the market, as the stop would have."""
+        order = self.cache.order(event.client_order_id)
+        if order is None or not order.tags or "STOP_LOSS" not in order.tags:
+            return
+        position = self._current_position()
+        if position is None or position.signed_qty == 0:
+            return      # the entry itself was refused
+        if any(o.tags and "STOP_LOSS" in o.tags for o in self.cache.orders_open(
+                instrument_id=self.instrument.id, strategy_id=self.id)):
+            return
+        self.log.error(f"Stop loss rejected ({event.reason}) — closing {self.instrument.id} position")
+        self.cancel_all_orders(self.instrument.id)
+        self.close_position(position)
+
+    def _resting_entry_orders(self) -> list:
+        open_orders = self.cache.orders_open(instrument_id=self.instrument.id, strategy_id=self.id)
+        return [o for o in open_orders if o.tags and "ENTRY" in o.tags]
 
     def _process_signal(
         self,
@@ -200,17 +242,7 @@ class DonchianTrendStrategy(Strategy):
         bar_time = datetime.fromtimestamp(bar.ts_event / 1e9, tz=timezone.utc)
 
         if position is not None and position.signed_qty != 0:
-            side = Side.LONG if position.signed_qty > 0 else Side.SHORT
-            features = {
-                "high": float(bar.high),
-                "low": float(bar.low),
-                "exit_upper_prev": exit_upper_prev,
-                "exit_lower_prev": exit_lower_prev,
-            }
-            if evaluate_exit(features, side):
-                self.log.info(f"Exit-channel breach — closing {side.value} {self.instrument.id} position")
-                self.cancel_all_orders(self.instrument.id)
-                self.close_position(position)
+            self._exit_on_channel_breach(bar, position, exit_upper_prev, exit_lower_prev)
             return
 
         current_qty = Decimal(0)
@@ -247,7 +279,8 @@ class DonchianTrendStrategy(Strategy):
         if self.event_gate is not None and self._event_gate_blocks(bar, bar_time):
             return
 
-        pre_verdict = self.risk_engine.check(intent, account, current_time=bar_time)
+        multiplier = Decimal(str(self.config.contract_multiplier))
+        pre_verdict = self.risk_engine.check(intent, account, current_time=bar_time, contract_multiplier=multiplier)
         self.audit_log.record_risk_verdict(intent, pre_verdict, stage="PRE")
         if not pre_verdict.approved:
             self.log.info(f"PRE risk check rejected [{self.instrument.id}]: {pre_verdict.reason}")
@@ -259,7 +292,7 @@ class DonchianTrendStrategy(Strategy):
             if intent is None:
                 return
 
-        post_verdict = self.risk_engine.check(intent, account, current_time=bar_time)
+        post_verdict = self.risk_engine.check(intent, account, current_time=bar_time, contract_multiplier=multiplier)
         self.audit_log.record_risk_verdict(intent, post_verdict, stage="POST")
         if not post_verdict.approved:
             self.log.warning(f"POST risk check rejected [{self.instrument.id}]: {post_verdict.reason}")
@@ -284,6 +317,14 @@ class DonchianTrendStrategy(Strategy):
                 instrument_id=str(self.instrument.id),
             )
             return
+
+        # One entry at a time: a breakout order from an earlier bar that is
+        # still waiting is replaced, not joined, by the new one. Otherwise
+        # each new high adds an order and one pullback fills them all.
+        resting = self._resting_entry_orders()
+        if resting:
+            self.log.info(f"Replacing {len(resting)} resting entry order(s) on {self.instrument.id}")
+            self.cancel_orders(resting)
 
         order_list = build_bracket_order(
             self.order_factory, self.instrument, intent,

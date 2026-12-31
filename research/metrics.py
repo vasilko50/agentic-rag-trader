@@ -67,14 +67,15 @@ def max_drawdown(equity: pd.Series) -> float:
 
 def window_pnl(equity: pd.Series, windows: list[tuple[str, str]] = WALK_FORWARD_WINDOWS) -> list[dict]:
     """Mark-to-market equity change inside each window: equity at the
-    last row ON OR BEFORE the window end minus equity at the last row
-    BEFORE the window start (or the first row, if the series starts
-    inside the window)."""
+    last row on or before the window END minus equity at the last row on
+    or before its START (or the first row, if the series starts later).
+    Consecutive windows share a boundary date; that day belongs to the
+    earlier one only, so the windows add up to the whole."""
     out = []
     for start, end in windows:
         s, e = pd.Timestamp(start), pd.Timestamp(end)
-        before = equity[equity.index < s]
-        inside = equity[(equity.index >= s) & (equity.index <= e)]
+        before = equity[equity.index <= s]
+        inside = equity[(equity.index > s) & (equity.index <= e)]
         if inside.empty:
             out.append({"start": start, "end": end, "pnl": float("nan"), "return": float("nan")})
             continue
@@ -82,6 +83,20 @@ def window_pnl(equity: pd.Series, windows: list[tuple[str, str]] = WALK_FORWARD_
         pnl = float(inside.iloc[-1] - base)
         out.append({"start": start, "end": end, "pnl": pnl, "return": pnl / base if base else float("nan")})
     return out
+
+
+def fills_mark_to_market(fills: pd.DataFrame, closes: dict[str, pd.Series], multipliers: dict[str, float]) -> pd.Series:
+    """Cumulative P&L of a list of fills, open positions valued at each
+    day's close. ``fills``: symbol, time, qty (signed), price, fee."""
+    parts = []
+    for symbol, g in fills.groupby("symbol"):
+        close, m = closes[symbol].sort_index(), multipliers[symbol]
+        cash = (-g["qty"] * g["price"] * m - g["fee"]).groupby(g["time"]).sum()
+        held = g["qty"].groupby(g["time"]).sum()
+        assert cash.index.isin(close.index).all(), f"{symbol}: a fill on a day without a close"
+        parts.append(cash.reindex(close.index, fill_value=0.0).cumsum()
+                     + held.reindex(close.index, fill_value=0.0).cumsum() * close * m)
+    return pd.concat(parts, axis=1).sort_index().ffill().fillna(0.0).sum(axis=1)
 
 
 def concentration(pnl_by_market: pd.DataFrame) -> dict:
@@ -132,8 +147,10 @@ def deflated_sharpe(
 
 
 def summarize(equity: pd.Series, returns: pd.Series, pnl_by_market: pd.DataFrame | None = None,
-              start: str | None = None, end: str | None = None) -> dict:
-    """Headline numbers over [start, end] (inclusive)."""
+              start: str | None = None, end: str | None = None, base: float | None = None) -> dict:
+    """Headline numbers over [start, end] (inclusive). ``base``: equity
+    before the first row; without it the first day's P&L is missing from
+    the total return and CAGR."""
     s = pd.Timestamp(start) if start else equity.index[0]
     e = pd.Timestamp(end) if end else equity.index[-1]
     eq = equity[(equity.index >= s) & (equity.index <= e)]
@@ -142,10 +159,10 @@ def summarize(equity: pd.Series, returns: pd.Series, pnl_by_market: pd.DataFrame
         "start": str(eq.index[0].date()),
         "end": str(eq.index[-1].date()),
         "sharpe": sharpe(rt),
-        "cagr": cagr(eq),
+        "cagr": cagr(eq if base is None else pd.concat([pd.Series([base], eq.index[:1]), eq.iloc[1:]])),
         "annual_vol": annual_vol(rt),
         "max_drawdown": max_drawdown(eq),
-        "total_return": float(eq.iloc[-1] / eq.iloc[0] - 1.0),
+        "total_return": float(eq.iloc[-1] / (base or eq.iloc[0]) - 1.0),
         "skew": float(rt.skew()),
         "worst_day": float(rt.min()),
     }

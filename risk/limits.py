@@ -35,6 +35,9 @@ class RiskLimits:
     TRADING_HOURS_START: str = "09:35"  # Avoid open volatility
     TRADING_HOURS_END: str = "15:55"
     TRADING_HOURS_TIMEZONE: str = "America/New_York"
+    # Off for daily-bar systems: their bars are stamped 00:00 UTC, which is
+    # the evening before in New York, so Monday's bar looks like a Sunday.
+    ENFORCE_TRADING_HOURS: bool = True
 
     # Blackout days (no trading)
     BLACKOUT_DAYS: List[str] = None  # Will be set from config
