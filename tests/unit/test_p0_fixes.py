@@ -111,6 +111,20 @@ def test_fix03_a_halt_never_blocks_the_channel_exit(tmp_path):
     assert not orders["status"].isin(["ACCEPTED"]).any()
 
 
+def test_fix11_a_position_whose_stop_is_refused_is_closed(tmp_path):
+    """The bar that fills the entry falls straight through the stop too:
+    the venue rejects the stop, and the position used to run unprotected."""
+    from tests.unit.micro_bars import contract
+    inst = contract()
+    # The first bars' low of 70 keeps the exit channel out of it.
+    rows = [(100, 101, 70, 100)] * 3 + FLAT * 2 + [(100, 104, 100, 103.8), (103.5, 103.6, 85, 86)] + [(86, 87, 85, 86)] * 2
+    orders, positions = _run(_strategy(inst, tmp_path, exit_period=15), inst, rows)
+    stops = orders[orders["tags"].astype(str).str.contains("STOP_LOSS")]
+    assert (stops["status"] == "REJECTED").any() and len(positions) == 1
+    assert (positions["side"].astype(str) == "FLAT").all()
+    assert not orders["status"].isin(["ACCEPTED"]).any()
+
+
 def test_fix04_a_daily_bar_stamped_monday_midnight_utc_is_not_the_weekend(tmp_path):
     from tests.unit.micro_bars import contract
     inst = contract()

@@ -205,6 +205,24 @@ class DonchianTrendStrategy(Strategy):
             self.cancel_all_orders(self.instrument.id)
             self.close_position(position)
 
+    def on_order_rejected(self, event) -> None:
+        """A position must never run without its stop. The venue refuses a
+        stop that price has already passed (an entry filled in a move that
+        went straight on through the stop), and drops the take-profit with
+        it — so get out at the market, as the stop would have."""
+        order = self.cache.order(event.client_order_id)
+        if order is None or not order.tags or "STOP_LOSS" not in order.tags:
+            return
+        position = self._current_position()
+        if position is None or position.signed_qty == 0:
+            return      # the entry itself was refused
+        if any(o.tags and "STOP_LOSS" in o.tags for o in self.cache.orders_open(
+                instrument_id=self.instrument.id, strategy_id=self.id)):
+            return
+        self.log.error(f"Stop loss rejected ({event.reason}) — closing {self.instrument.id} position")
+        self.cancel_all_orders(self.instrument.id)
+        self.close_position(position)
+
     def _resting_entry_orders(self) -> list:
         open_orders = self.cache.orders_open(instrument_id=self.instrument.id, strategy_id=self.id)
         return [o for o in open_orders if o.tags and "ENTRY" in o.tags]
