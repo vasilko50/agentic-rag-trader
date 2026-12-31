@@ -193,7 +193,12 @@ def simulate(
     w = np.array([weights_map.get(r, 0.0) for r in roots])
     vol = annualized_vol(panels, cfg).reindex(index).ffill()
     idm = idm_series(rets, w / w.sum() if w.sum() > 0 else w, cfg)
+    # On a day a market is closed (but others trade) its forecast is that of
+    # its last own row, so a holiday doesn't read as "no forecast, get out".
+    # A forecast missing on a TRADING day stays missing.
     fc = forecasts.reindex(index=index, columns=roots)
+    last_row = np.maximum.accumulate(np.where(close.notna(), np.arange(len(index))[:, None], 0), axis=0)
+    fc = pd.DataFrame(np.take_along_axis(fc.to_numpy(float), last_row, axis=0), index=index, columns=roots)
 
     cluster_ids = [research_cluster_of(r) for r in roots]
     cluster_masks = {
