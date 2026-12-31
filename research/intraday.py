@@ -79,11 +79,17 @@ def resample(minutes: pd.DataFrame, timeframe: str) -> pd.DataFrame:
     return bars.set_index("start").sort_index()
 
 
-def load_candles(root: str, timeframe: str, raw_dir: Path = RAW_DIR) -> pd.DataFrame:
-    """Main-period (2010-2024) candles; has no way to read the holdout."""
+def load_minutes(root: str, raw_dir: Path = RAW_DIR) -> pd.DataFrame:
+    """Main-period (2010-2024) roll-adjusted minutes; has no way to read
+    the holdout."""
     minutes = pd.read_parquet(minute_path(root)).sort_index()
     second = pd.read_parquet(raw_dir / f"{root}.v.1_{MAIN_PERIOD[0]}_{MAIN_PERIOD[1]}.parquet").sort_index()
-    adjusted = roll_adjust(minutes, second)
+    return roll_adjust(minutes, second)
+
+
+def load_candles(root: str, timeframe: str, raw_dir: Path = RAW_DIR) -> pd.DataFrame:
+    """Candles made of :func:`load_minutes`."""
+    adjusted = load_minutes(root, raw_dir)
     bars = resample(adjusted, timeframe)
     bars.attrs.update(adjusted.attrs)
     return bars

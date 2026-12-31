@@ -22,6 +22,7 @@ Spec kinds:
 - ``sleeve``: blend a passed candidate into a passive 60/40 proxy.
 - ``holdout``: re-run candidates through the untouched 2025-2026 data.
 - ``candles``: intraday candlestick patterns (research.candle_study).
+- ``chart_patterns``: the course's 15 formations (research.pattern_study).
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ from research.metrics import (
     WALK_FORWARD_WINDOWS, Criterion, correlation, deflated_sharpe, evaluate,
     max_drawdown, sharpe, summarize, window_pnl, yearly_returns,
 )
+from research.pattern_study import PatternConfig
 from research.rules import RULES, combine_forecasts, raw_forecast, scale_forecasts
 
 PREREG_DIR = Path("docs/research/prereg")
@@ -71,7 +73,7 @@ HOLDOUT_END = "2026-09-30"
 
 INTRADAY_GOLD_DATASET = "glbx_gc_intraday_2010_2024"
 
-KINDS = {"portfolio", "legacy_donchian", "sleeve", "holdout", "candles"}
+KINDS = {"portfolio", "legacy_donchian", "sleeve", "holdout", "candles", "chart_patterns"}
 METRICS = {"sharpe", "cagr", "annual_vol", "max_drawdown", "max_drawdown_abs",
            "windows_positive", "max_market_share",
            "sharpe_minus_benchmark", "max_dd_abs_minus_benchmark",
@@ -209,14 +211,17 @@ def validate_spec(spec: dict[str, Any]) -> None:
         if not isinstance(spec.get("red_flags"), dict):
             raise SpecError("holdout spec needs red_flags")
 
-    if kind == "candles":
-        candles_config(spec)
+    if kind in {"candles", "chart_patterns"}:
+        if kind == "chart_patterns":
+            chart_patterns_config(spec)
+        else:
+            candles_config(spec)
+            if spec.get("timeframe") not in TIMEFRAMES:
+                raise SpecError(f"timeframe must be one of {sorted(TIMEFRAMES)}")
         if spec.get("root") != "GC":
-            raise SpecError("candles spec: root must be 'GC' (the only market with intraday data)")
-        if spec.get("timeframe") not in TIMEFRAMES:
-            raise SpecError(f"timeframe must be one of {sorted(TIMEFRAMES)}")
+            raise SpecError(f"{kind} spec: root must be 'GC' (the only market with intraday data)")
         if spec.get("dataset") != INTRADAY_GOLD_DATASET:
-            raise SpecError(f"candles spec: dataset must be {INTRADAY_GOLD_DATASET!r}")
+            raise SpecError(f"{kind} spec: dataset must be {INTRADAY_GOLD_DATASET!r}")
         _criteria(spec.get("criteria"))
 
 
@@ -232,14 +237,38 @@ def candles_config(spec: dict[str, Any]) -> StudyConfig:
     unknown = sorted(set(patterns) - set(DIRECTIONAL))
     if unknown:
         raise SpecError(f"unknown or directionless patterns: {unknown}")
+    return StudyConfig(patterns=tuple(patterns), **_study(spec, CANDLE_RANGES))
+
+
+def _study(spec: dict[str, Any], ranges: dict[str, tuple[int, int]]) -> dict[str, int]:
     study = spec.get("study")
-    if not isinstance(study, dict) or set(study) != set(CANDLE_RANGES):
-        raise SpecError(f"study needs exactly {sorted(CANDLE_RANGES)}")
+    if not isinstance(study, dict) or set(study) != set(ranges):
+        raise SpecError(f"study needs exactly {sorted(ranges)}")
     for k, v in study.items():
-        lo, hi = CANDLE_RANGES[k]
+        lo, hi = ranges[k]
         if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
             raise SpecError(f"study.{k}={v!r} outside allowed integer range [{lo}, {hi}]")
-    return StudyConfig(patterns=tuple(patterns), **study)
+    return study
+
+
+CHART_RANGES = {"time_limit": (1, 10), "min_activity_pct": (0, 50), "activity_bars": (5, 50),
+                "placebo_runs": (200, 5000), "seed": (0, 2**31)}
+# The finder and the trading rules are part of the specification.
+CHART_CODE = ("research/chart_patterns.py", "research/pattern_study.py", "research/intraday.py",
+              "research/candles.py", "research/candle_study.py", "research/metrics.py")
+
+
+def chart_patterns_config(spec: dict[str, Any]) -> PatternConfig:
+    chapters, timeframes = spec.get("chapters"), spec.get("timeframes")
+    if (not isinstance(chapters, list) or not chapters or len(set(chapters)) != len(chapters)
+            or not set(chapters) <= set(range(1, 16))):
+        raise SpecError("chapters must be different numbers from 1 to 15")
+    if (not isinstance(timeframes, list) or not timeframes or len(set(timeframes)) != len(timeframes)
+            or not set(timeframes) <= set(TIMEFRAMES)):
+        raise SpecError(f"timeframes must be different ones of {sorted(TIMEFRAMES)}")
+    study = dict(_study(spec, CHART_RANGES))
+    return PatternConfig(chapters=tuple(chapters), timeframes=tuple(timeframes),
+                         min_activity=study.pop("min_activity_pct") / 100, **study)
 
 
 # ---------------------------------------------------------------------------

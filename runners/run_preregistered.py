@@ -33,8 +33,9 @@ import pandas as pd
 from research import ledger
 from research import prereg as P
 from research.candle_study import CAPITAL_USD, NOTIONAL_USD, event_study, run_study
+from research import pattern_study
 from research.candles import PATTERNS
-from research.intraday import load_candles
+from research.intraday import load_candles, load_minutes
 from research.metrics import (
     Criterion, cagr, annual_vol, evaluate, max_drawdown, sharpe, summarize, window_pnl, yearly_returns,
 )
@@ -322,6 +323,71 @@ def run_candles(spec: dict, doc: Path, prov: dict) -> tuple[str, dict, list[str]
     return status, payload, lines
 
 
+def run_chart_patterns(spec: dict, doc: Path, prov: dict) -> tuple[str, dict, list[str]]:
+    cfg = P.chart_patterns_config(spec)
+    minutes = load_minutes(spec["root"])
+    candles = {tf: load_candles(spec["root"], tf) for tf in ("15m", "1h", "4h")}
+    result = pattern_study.run_study(minutes, candles, cfg)
+    returns, equity, trades = result["returns"], result["equity"], result["trades"]
+    s = summarize(equity, returns)
+    windows = window_pnl(equity)
+    passed, criteria = evaluate(P._criteria(spec["criteria"]), s, windows, {"placebo_p": result["placebo_p"]})
+    status = "passed" if passed else "failed"
+
+    variants = [("no costs", {"cost_multiplier": 0.0}), ("2x costs", {"cost_multiplier": 2.0}),
+                ("target from the broken line", {"target_from": "line"})]
+    variants += [(f"{tf} only", {"timeframes": (tf,)}) for tf in candles]
+    variants += [(f"engulfing (chapter 15), {tf}", {"timeframes": (tf,), "chapters": (15,)}) for tf in ("1h", "4h")]
+    sens = []
+    for label, change in variants:
+        v = pattern_study.run_study(minutes, candles, replace(cfg, **change), with_placebo=False)
+        t = v["trades"]
+        sens.append({"variant": label, "sharpe": sharpe(v["returns"]), "trades": len(t),
+                     "won": float((t["net"] > 0).mean()), "mean_r": float(t["r"].mean()), "total": float(v["returns"].sum())})
+    table = pattern_study.groups(result["market"], result["signals"], cfg)
+
+    fakes, reasons = result["placebo_sharpes"], trades["reason"].value_counts(normalize=True)
+    gain, loss = trades["r"][trades["net"] > 0].mean(), -trades["r"][trades["net"] <= 0].mean()
+    lines = _header(spec, doc, prov, status)
+    lines += ["## Pre-registered criteria", ""] + _criteria_table(criteria)
+    lines += ["", "## Headline numbers", "",
+              f"One 1-ounce contract (${NOTIONAL_USD:,.0f} notional) on a ${CAPITAL_USD:,.0f} account, not compounded, "
+              f"net of costs, {s['start']} → {s['end']}. R = the amount risked between entry and stop.", "",
+              "| Metric | Value |", "|---|---|",
+              f"| Sharpe | {P.fmt(s['sharpe'])} |",
+              f"| Total P&L (% of starting capital) | {P.fmt(float(returns.sum()), pct=True)} |",
+              f"| Max drawdown | {P.fmt(s['max_drawdown'], pct=True)} |",
+              f"| Signals / trades | {len(result['signals'])} / {len(trades)} |",
+              f"| Winning trades, net | {P.fmt(float((trades['net'] > 0).mean()), pct=True)} |",
+              f"| Needed to break even at this average win and loss | {P.fmt(float(loss / (gain + loss)), pct=True)} |",
+              f"| Out at target / stop / time limit | " + " / ".join(
+                  P.fmt(float(reasons.get(k, 0.0)), pct=True) for k in ("target", "stop", "time")) + " |",
+              f"| Mean trade, net | {trades['r'].mean():.3f} R (standard error {trades['r'].sem():.3f}) |",
+              f"| Placebo mean trade, net: median | {float(np.median(result['placebo_means'])):.3f} R |",
+              f"| Placebo Sharpe: median / 95th percentile | {P.fmt(float(np.median(fakes)))} / "
+              f"{P.fmt(float(np.quantile(fakes, 0.95)))} |", "",
+              "## Walk-forward windows", "", "| Window | P&L (% of starting capital) |", "|---|---|"]
+    lines += [f"| {w['start']} → {w['end']} | {P.fmt(w['pnl'], pct=True)} |" for w in windows]
+    by_year = returns.groupby(returns.index.year).sum()
+    entered = pd.Series(result["market"].sessions[result["market"].session_no[trades["at"].to_numpy(int)]].year).value_counts()
+    lines += ["", "## By year", "", "| Year | P&L | Trades |", "|---|---:|---:|"]
+    lines += [f"| {y} | {P.fmt(float(v), pct=True)} | {entered.get(y, 0)} |" for y, v in by_year.items()]
+    lines += ["", "## Variants (reported, not pass/fail)", "",
+              "| Variant | Sharpe | Trades | Won | Mean R | Total P&L |", "|---|---:|---:|---:|---:|---:|"]
+    lines += [f"| {v['variant']} | {P.fmt(v['sharpe'])} | {v['trades']} | {P.fmt(v['won'], pct=True)} | {v['mean_r']:.3f} | "
+              f"{P.fmt(v['total'], pct=True)} |" for v in sens]
+    lines += ["", "## Groups (descriptive)", "",
+              "Every signal traded on its own, overlaps included. With this many groups some look good or bad by "
+              "chance; none of them can turn a failed test into a pass.", "",
+              "| Group | n | Won | At target | At stop | Mean R | t |", "|---|---:|---:|---:|---:|---:|---:|"]
+    lines += [f"| {name} | {int(g['n'])} | {g['won']:.0%} | {g['target']:.0%} | {g['stop']:.0%} | {g['mean_r']:.3f} | "
+              f"{P.fmt(g['t'])} |" for name, g in table.iterrows()]
+    payload = {"id": spec["id"], "status": status, "provenance": prov, "summary": s, "windows": windows,
+               "criteria": criteria, "placebo_p": result["placebo_p"], "mean_r": float(trades["r"].mean()),
+               "trades": len(trades), "sensitivity": sens, "groups": table.to_dict(orient="index")}
+    return status, payload, lines
+
+
 def main() -> int:
     # Windows consoles default to cp1250/cp1252; result tables contain arrows.
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -340,6 +406,11 @@ def main() -> int:
     if not (prov["tracked"] and prov["clean"]):
         print(f"REFUSED: {args.doc} must be committed with no local changes before it runs ({prov}).")
         return 2
+    if spec["kind"] == "chart_patterns":
+        dirty = [path for path in P.CHART_CODE if not P.provenance(Path(path))["clean"]]
+        if dirty:
+            print(f"REFUSED: the finder and its trading rules must be committed too: {dirty}")
+            return 2
     results_md = P.RESULTS_DIR / f"{spec['id']}.md"
     if results_md.exists() and not args.allow_rerun:
         print(f"REFUSED: {results_md} already exists. Re-running is a new trial; pass --allow-rerun to record it as one.")
@@ -347,7 +418,8 @@ def main() -> int:
 
     is_rerun = results_md.exists()
     runner = {"portfolio": run_strategy, "legacy_donchian": run_strategy,
-              "sleeve": run_sleeve, "holdout": run_holdout, "candles": run_candles}[spec["kind"]]
+              "sleeve": run_sleeve, "holdout": run_holdout, "candles": run_candles,
+              "chart_patterns": run_chart_patterns}[spec["kind"]]
     status, payload, lines = runner(spec, args.doc, prov)
 
     P.RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -357,7 +429,7 @@ def main() -> int:
     sharpe_val = payload.get("summary", {}).get("sharpe")
     ledger.append({
         "id": spec["id"], "kind": spec["kind"], "status": status, "doc": args.doc.as_posix(),
-        "commit": prov["commit"], "dataset": P.dataset_of(spec) if spec["kind"] in {"portfolio", "legacy_donchian", "candles"} else "derived",
+        "commit": prov["commit"], "dataset": P.dataset_of(spec) if spec["kind"] in {"portfolio", "legacy_donchian", "candles", "chart_patterns"} else "derived",
         "sharpe": None if sharpe_val is None or np.isnan(sharpe_val) else round(float(sharpe_val), 4),
         "rerun": is_rerun,
     })
