@@ -1,5 +1,5 @@
 """One regression test per bug found by the P0 audit (fix ids as in
-docs/research/audit). Each of them failed before its fix."""
+docs/research/audit). Each fix has at least one test that failed before it."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -109,3 +109,26 @@ def test_fix03_a_halt_never_blocks_the_channel_exit(tmp_path):
     assert (positions["side"].astype(str) == "FLAT").all()
     assert float(positions["avg_px_close"].iloc[0]) == 105.0      # the breach bar's close
     assert not orders["status"].isin(["ACCEPTED"]).any()
+
+
+def test_fix04_a_daily_bar_stamped_monday_midnight_utc_is_not_the_weekend(tmp_path):
+    from tests.unit.micro_bars import contract
+    inst = contract()
+    # Six quiet weekdays from Tue 2 Jan; the breakout bar is Wed 10 Jan, or
+    # - started a day or two earlier - Mon 8 Jan, stamped Sunday 19:00 in New York.
+    # The bar after it makes no new high, so there is no second chance.
+    rows = FLAT + [(100, 103, 100, 102.9), (102.5, 102.9, 101.5, 102.5)]
+    for start in ("2024-01-02", "2023-12-29"):
+        inst = contract()
+        path = tmp_path / start
+        path.mkdir()
+        orders, _ = _run(_strategy(inst, path), inst, rows, start)
+        assert orders["tags"].astype(str).str.contains("ENTRY").sum() >= 1, start
+
+
+def test_fix04_intraday_strategies_keep_the_trading_hours_rule():
+    from risk.engine import RiskEngine
+    from risk.limits import RiskLimits
+    sunday = datetime(2024, 1, 7, 15, 0, tzinfo=timezone.utc)
+    assert not RiskEngine(RiskLimits()).check_trading_hours(sunday).approved
+    assert RiskEngine(RiskLimits(ENFORCE_TRADING_HOURS=False)).check_trading_hours(sunday).approved

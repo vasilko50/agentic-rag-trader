@@ -112,6 +112,7 @@ class DonchianTrendStrategy(Strategy):
             TRADING_HOURS_START=self.config.trading_hours_start,
             TRADING_HOURS_END=self.config.trading_hours_end,
             TRADING_HOURS_TIMEZONE=self.config.trading_hours_timezone,
+            ENFORCE_TRADING_HOURS=self.config.enforce_trading_hours,
         )
         self.risk_engine = RiskEngine(risk_limits)
 

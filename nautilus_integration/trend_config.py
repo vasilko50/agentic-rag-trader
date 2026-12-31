@@ -137,6 +137,9 @@ class DonchianStrategyConfig(StrategyConfig, frozen=True):
     trading_hours_start: str = "00:00"
     trading_hours_end: str = "23:59"
     trading_hours_timezone: str = "America/New_York"
+    # The weekend rule compared a daily bar's 00:00 UTC stamp with New York
+    # time and rejected every signal of Monday's bar (22% of all signals).
+    enforce_trading_hours: bool = False
 
     # --- Circuit breaker ---
     # CircuitBreaker.should_halt() latches permanently once tripped —

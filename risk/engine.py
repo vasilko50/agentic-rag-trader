@@ -129,6 +129,9 @@ class RiskEngine:
         return _approve()
 
     def check_trading_hours(self, current_time: Optional[datetime] = None) -> RiskVerdict:
+        if not self.limits.ENFORCE_TRADING_HOURS:
+            return _approve()
+
         if current_time is None:
             current_time = datetime.now(self.timezone)
         elif current_time.tzinfo is None:
