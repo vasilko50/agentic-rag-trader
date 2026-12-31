@@ -83,8 +83,9 @@ class RiskEngine:
         qty: Decimal,
         price: Decimal,
         account: AccountSnapshot,
+        contract_multiplier: Decimal = Decimal(1),
     ) -> RiskVerdict:
-        position_value = qty * price
+        position_value = qty * price * contract_multiplier
         position_pct = (
             (position_value / account.equity * 100) if account.equity > 0 else Decimal(0)
         )
@@ -208,9 +209,9 @@ class RiskEngine:
         return _approve()
 
     def check_risk_per_trade(
-        self, intent: TradeIntent, account_equity: Decimal
+        self, intent: TradeIntent, account_equity: Decimal, contract_multiplier: Decimal = Decimal(1)
     ) -> RiskVerdict:
-        risk_per_unit = intent.risk_per_unit
+        risk_per_unit = intent.risk_per_unit * contract_multiplier
         if risk_per_unit <= 0:
             return _reject("Invalid stop loss (risk per unit <= 0)")
 
@@ -230,9 +231,11 @@ class RiskEngine:
         intent: TradeIntent,
         account: AccountSnapshot,
         current_time: Optional[datetime] = None,
+        contract_multiplier: Decimal = Decimal(1),
     ) -> RiskVerdict:
         """
         Validate a complete TradeIntent against all risk limits.
+        ``contract_multiplier``: dollars per 1.0 of price (futures; 1 for shares).
         This is the main entry point, called both pre- and post-review.
 
         Returns:
@@ -255,16 +258,16 @@ class RiskEngine:
             (
                 "Position size",
                 self.check_position_size(
-                    intent.instrument_id, intent.requested_qty, intent.entry_price, account
+                    intent.instrument_id, intent.requested_qty, intent.entry_price, account, contract_multiplier
                 ),
             ),
             ("Risk-reward ratio", self.check_risk_reward_ratio(intent)),
-            ("Risk per trade", self.check_risk_per_trade(intent, account.equity)),
+            ("Risk per trade", self.check_risk_per_trade(intent, account.equity, contract_multiplier)),
         ]
 
-        total_position_value = account.total_position_value() + (
-            intent.requested_qty * intent.entry_price
-        )
+        total_position_value = (
+            account.total_position_value() + intent.requested_qty * intent.entry_price
+        ) * contract_multiplier
         checks.append(
             ("Leverage", self.check_leverage(account.equity, total_position_value))
         )

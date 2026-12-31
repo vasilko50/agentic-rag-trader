@@ -261,7 +261,8 @@ class DonchianTrendStrategy(Strategy):
         if self.event_gate is not None and self._event_gate_blocks(bar, bar_time):
             return
 
-        pre_verdict = self.risk_engine.check(intent, account, current_time=bar_time)
+        multiplier = Decimal(str(self.config.contract_multiplier))
+        pre_verdict = self.risk_engine.check(intent, account, current_time=bar_time, contract_multiplier=multiplier)
         self.audit_log.record_risk_verdict(intent, pre_verdict, stage="PRE")
         if not pre_verdict.approved:
             self.log.info(f"PRE risk check rejected [{self.instrument.id}]: {pre_verdict.reason}")
@@ -273,7 +274,7 @@ class DonchianTrendStrategy(Strategy):
             if intent is None:
                 return
 
-        post_verdict = self.risk_engine.check(intent, account, current_time=bar_time)
+        post_verdict = self.risk_engine.check(intent, account, current_time=bar_time, contract_multiplier=multiplier)
         self.audit_log.record_risk_verdict(intent, post_verdict, stage="POST")
         if not post_verdict.approved:
             self.log.warning(f"POST risk check rejected [{self.instrument.id}]: {post_verdict.reason}")

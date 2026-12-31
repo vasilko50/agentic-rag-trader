@@ -132,3 +132,29 @@ def test_fix04_intraday_strategies_keep_the_trading_hours_rule():
     sunday = datetime(2024, 1, 7, 15, 0, tzinfo=timezone.utc)
     assert not RiskEngine(RiskLimits()).check_trading_hours(sunday).approved
     assert RiskEngine(RiskLimits(ENFORCE_TRADING_HOURS=False)).check_trading_hours(sunday).approved
+
+
+def _intent(qty):
+    from core.enums import Side
+    from core.types import TradeIntent
+    return TradeIntent(instrument_id="GC", side=Side.LONG, entry_price=D(2000), stop_loss=D(1900), take_profit=D(2600),
+                       requested_qty=D(qty), confidence=.5, strategy_id="x", timeframe="1day",
+                       generated_at=datetime(2024, 1, 3, tzinfo=timezone.utc))
+
+
+def _account(equity):
+    from core.types import AccountSnapshot
+    return AccountSnapshot(equity=D(equity), cash=D(equity), margin_used=D(0), daily_pnl=D(0), weekly_pnl=D(0),
+                           positions={}, timestamp=datetime(2024, 1, 3, tzinfo=timezone.utc))
+
+
+def test_fix05_hard_limits_count_the_contract_multiplier():
+    """10 GC at 2000 is $2.0M of gold and $100k at risk: a $100k account
+    must be refused. Without the multiplier it looks like $20k."""
+    from risk.engine import RiskEngine
+    from risk.limits import RiskLimits
+    engine = RiskEngine(RiskLimits(MAX_POSITION_SIZE_PCT=30, MAX_LEVERAGE=2, MAX_RISK_PER_TRADE_PCT=1.0,
+                                   ENFORCE_TRADING_HOURS=False))
+    assert not engine.check(_intent(10), _account(100_000), contract_multiplier=D(100)).approved
+    assert engine.check(_intent(1), _account(1_000_000), contract_multiplier=D(100)).approved
+    assert engine.check(_intent(1), _account(20_000)).approved      # shares: unchanged
