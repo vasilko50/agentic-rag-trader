@@ -85,6 +85,20 @@ def window_pnl(equity: pd.Series, windows: list[tuple[str, str]] = WALK_FORWARD_
     return out
 
 
+def fills_mark_to_market(fills: pd.DataFrame, closes: dict[str, pd.Series], multipliers: dict[str, float]) -> pd.Series:
+    """Cumulative P&L of a list of fills, open positions valued at each
+    day's close. ``fills``: symbol, time, qty (signed), price, fee."""
+    parts = []
+    for symbol, g in fills.groupby("symbol"):
+        close, m = closes[symbol].sort_index(), multipliers[symbol]
+        cash = (-g["qty"] * g["price"] * m - g["fee"]).groupby(g["time"]).sum()
+        held = g["qty"].groupby(g["time"]).sum()
+        assert cash.index.isin(close.index).all(), f"{symbol}: a fill on a day without a close"
+        parts.append(cash.reindex(close.index, fill_value=0.0).cumsum()
+                     + held.reindex(close.index, fill_value=0.0).cumsum() * close * m)
+    return pd.concat(parts, axis=1).sort_index().ffill().fillna(0.0).sum(axis=1)
+
+
 def concentration(pnl_by_market: pd.DataFrame) -> dict:
     totals = pnl_by_market.sum()
     positive = totals[totals > 0]

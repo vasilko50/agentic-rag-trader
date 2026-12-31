@@ -224,3 +224,14 @@ def test_fix09_a_day_shared_by_two_windows_counts_once():
     equity = pd.Series(100.0 + np.arange(len(days)) ** 2, days)       # 2013-06-07 ends one window and starts the next
     got = window_pnl(equity, [("2013-06-03", "2013-06-07"), ("2013-06-07", "2013-06-14")])
     assert sum(w["pnl"] for w in got) == pytest.approx(equity.iloc[-1] - equity.iloc[0])
+
+
+def test_fix10_window_pnl_of_a_trade_held_over_the_boundary():
+    """Bought at 100, 90 at the boundary, sold at 130: the first window
+    lost 10, the second made 40. By entry date the first got all 30."""
+    from research.metrics import fills_mark_to_market, window_pnl
+    days = pd.to_datetime(["2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05"])
+    fills = pd.DataFrame({"symbol": "X", "time": days[[1, 3]], "qty": [1.0, -1.0], "price": [100.0, 130.0], "fee": 1.0})
+    curve = fills_mark_to_market(fills, {"X": pd.Series([100.0, 100.0, 90.0, 125.0], days)}, {"X": 1.0})
+    first, second = window_pnl(curve, [("2024-01-02", "2024-01-04"), ("2024-01-04", "2024-01-05")])
+    assert (first["pnl"], second["pnl"]) == (-11.0, 39.0)
