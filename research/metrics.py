@@ -132,8 +132,10 @@ def deflated_sharpe(
 
 
 def summarize(equity: pd.Series, returns: pd.Series, pnl_by_market: pd.DataFrame | None = None,
-              start: str | None = None, end: str | None = None) -> dict:
-    """Headline numbers over [start, end] (inclusive)."""
+              start: str | None = None, end: str | None = None, base: float | None = None) -> dict:
+    """Headline numbers over [start, end] (inclusive). ``base``: equity
+    before the first row; without it the first day's P&L is missing from
+    the total return and CAGR."""
     s = pd.Timestamp(start) if start else equity.index[0]
     e = pd.Timestamp(end) if end else equity.index[-1]
     eq = equity[(equity.index >= s) & (equity.index <= e)]
@@ -142,10 +144,10 @@ def summarize(equity: pd.Series, returns: pd.Series, pnl_by_market: pd.DataFrame
         "start": str(eq.index[0].date()),
         "end": str(eq.index[-1].date()),
         "sharpe": sharpe(rt),
-        "cagr": cagr(eq),
+        "cagr": cagr(eq if base is None else pd.concat([pd.Series([base], eq.index[:1]), eq.iloc[1:]])),
         "annual_vol": annual_vol(rt),
         "max_drawdown": max_drawdown(eq),
-        "total_return": float(eq.iloc[-1] / eq.iloc[0] - 1.0),
+        "total_return": float(eq.iloc[-1] / (base or eq.iloc[0]) - 1.0),
         "skew": float(rt.skew()),
         "worst_day": float(rt.min()),
     }

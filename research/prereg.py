@@ -377,7 +377,8 @@ def _trade_window(result: SimulationResult, start: str, end: str) -> tuple[pd.Se
 
 def evaluate_strategy(spec: dict[str, Any], result: SimulationResult, start: str, end: str) -> dict[str, Any]:
     eq, ret, pnl = _trade_window(result, start, end)
-    summary = summarize(eq, ret, pnl)
+    before = result.daily["equity"][result.daily.index < eq.index[0]]
+    summary = summarize(eq, ret, pnl, base=float(before.iloc[-1]) if len(before) else result.config.capital)
     # Windows on the full equity curve: window 1 starts before trading,
     # its P&L is simply what was made once trading began.
     windows = window_pnl(result.daily["equity"][result.daily.index <= pd.Timestamp(end)], WALK_FORWARD_WINDOWS)

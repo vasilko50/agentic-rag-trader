@@ -208,3 +208,11 @@ def test_fix07_touching_the_channel_is_not_breaking_it():
         res = simulate_legacy_donchian({"GC": p}, LegacyDonchianConfig())
         entries += len(res.notes["trade_log"])
     assert entries == 0
+
+
+def test_fix08_total_return_includes_the_first_day():
+    from research.metrics import summarize
+    days = pd.bdate_range("2011-07-01", periods=40)
+    returns = pd.Series(np.r_[-0.10, np.tile([.01, -.01], 20)[:39]], days)
+    equity = 100.0 * (1 + returns).cumprod()
+    assert summarize(equity, returns, base=100.0)["total_return"] == pytest.approx(equity.iloc[-1] / 100 - 1)
