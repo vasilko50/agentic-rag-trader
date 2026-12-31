@@ -66,14 +66,27 @@ jobs:
           if [ "${{ steps.deps.outputs.rebuilt }}" = true ]; then docker tag "$IMAGE:candidate" "$IMAGE:latest"; fi
           compose="docker compose -f docker-compose.yml -f docker-compose.server.yml"
           $compose up -d --no-build ib-gateway ib-api
-          $compose up -d --no-build --force-recreate trader dashboard
+          # A trader that was stopped on purpose stays stopped: a push must not start trading.
+          # Start it again by hand: docker start agentic-rag-trader-trader-1
+          if [ "$(docker inspect -f '{{.State.Running}}' agentic-rag-trader-trader-1 2>/dev/null)" = false ]; then
+            echo "The trader is stopped: leaving it stopped"
+            echo "TRADER_STOPPED=true" >> "$GITHUB_ENV"
+            $compose up -d --no-build --no-deps --force-recreate dashboard
+          else
+            $compose up -d --no-build --force-recreate trader dashboard
+          fi
 
       - name: Check that the runner came up
         working-directory: ${{ env.APP }}
         run: |
           sleep 90
           compose="docker compose -f docker-compose.yml -f docker-compose.server.yml"
-          $compose ps
+          $compose ps -a
+          test "$(docker inspect -f '{{.State.Running}}' agentic-rag-trader-dashboard-1)" = true
+          if [ "$TRADER_STOPPED" = true ]; then
+            test "$(docker inspect -f '{{.State.Running}}' agentic-rag-trader-trader-1)" = false
+            exit 0
+          fi
           test "$(docker inspect -f '{{.State.Running}}' agentic-rag-trader-trader-1)" = true
           $compose logs --no-color --since 2m trader 2>&1 | sed 's/\x1b\[[0-9;]*m//g' \
             | grep -E 'ERROR|Subscribed|reconcil|RUNNING' | grep -v AccountState | tail -20
